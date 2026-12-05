@@ -139,4 +139,16 @@ def build_tools(settings: Settings, backend: MockBackend, kb: KnowledgeBase | No
             handle_tool_error=True,
         ),
     ]
+    if kb is not None:
+        from agent_harness.knowledge_base import SearchInput, SearchOutput
+
+        tools.append(
+            StructuredTool.from_function(
+                guarded(lambda query: kb.search(query), SearchOutput, timeout),
+                name="search_knowledge_base",
+                description="Search internal runbooks and documentation. Returns up to 3 relevant passages.",
+                args_schema=SearchInput,
+                handle_tool_error=True,
+            )
+        )
     return tools
