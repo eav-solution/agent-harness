@@ -40,3 +40,10 @@ def load_settings() -> Settings:
         tool_max_retries=env("TOOL_MAX_RETRIES", d.tool_max_retries, int),
         trace_dir=env("TRACE_DIR", d.trace_dir),
     )
+
+
+API_KEY_ERROR = "OPENAI_API_KEY is not set (see .env.example)"
+
+
+def has_api_key() -> bool:
+    return bool(os.getenv("OPENAI_API_KEY"))
