@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from typing import Callable
 
 from pydantic import BaseModel, Field
@@ -66,8 +68,13 @@ class KnowledgeBase:
         self.embed = embed
         self.collection = collection
         self.score_threshold = score_threshold
+        self._seed_lock = threading.Lock()  # a timed-out first search may still be seeding when its retry starts
 
     def _ensure_seeded(self) -> None:
+        with self._seed_lock:
+            self._seed_if_needed()
+
+    def _seed_if_needed(self) -> None:
         exists = self.client.collection_exists(self.collection)
         if exists and self.client.count(self.collection).count > 0:
             return
@@ -81,6 +88,13 @@ class KnowledgeBase:
             self.collection,
             points=[PointStruct(id=i, vector=v, payload=r) for i, (v, r) in enumerate(zip(vectors, RUNBOOKS))],
         )
+
+    def warm_up(self) -> None:
+        """Best-effort seeding at startup so the first search is not slowed by a cold seed."""
+        try:
+            self._ensure_seeded()
+        except Exception as exc:
+            logging.getLogger("agent_harness").warning("knowledge base warm-up failed: %s", exc)
 
     def search(self, query: str, limit: int = 3) -> SearchOutput:
         try:

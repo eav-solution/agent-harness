@@ -1,0 +1,21 @@
+services:
+  qdrant:
+    image: qdrant/qdrant   # internal only: the harness reaches it at qdrant:6333
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  agent-harness:
+    build: .
+    env_file: .env
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      TRACE_DIR: /app/traces
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ./traces:/app/traces
+    depends_on:
+      - qdrant
+
+volumes:
+  qdrant_data:

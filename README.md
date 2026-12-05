@@ -4,6 +4,23 @@ An agent harness for an operations assistant. It runs an LLM ↔ tool loop on La
 
 ## Setup
 
+**Docker Compose** (API + Qdrant, API on `localhost:8000`):
+
+```bash
+cp .env.example .env          # then set OPENAI_API_KEY
+docker compose up -d --build
+```
+
+CLI inside the container (the approval prompt is interactive):
+
+```bash
+docker compose run --rm agent-harness python -m agent_harness.cli "Check payment-api and open an incident if it is degraded"
+```
+
+Test commands and the Postman collection: [`docs/REPORT.md`](docs/REPORT.md).
+
+**Local** (for development and `pytest`):
+
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
@@ -13,7 +30,7 @@ docker run -d -p 6333:6333 qdrant/qdrant   # vector store for search_knowledge_b
 
 The model is configured in `.env` (`MODEL=openai:gpt-6-luna`), along with the limits.
 
-## Run
+## Run locally
 
 **CLI**
 

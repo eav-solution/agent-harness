@@ -40,6 +40,7 @@ def main(
             print(f"Error: {API_KEY_ERROR}", file=sys.stderr)
             return 2
         harness = Harness()
+        harness.warm_up()
 
     result = harness.start(args.objective)
     while result.status == "awaiting_approval":

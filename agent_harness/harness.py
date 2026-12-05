@@ -135,11 +135,15 @@ class Harness:
     ):
         self.settings = settings or load_settings()
         self.backend = backend or MockBackend()
-        kb = kb or default_knowledge_base(self.settings)
-        self.agent = build_agent(self.settings, build_tools(self.settings, self.backend, kb), model)
+        self.kb = kb or default_knowledge_base(self.settings)
+        self.agent = build_agent(self.settings, build_tools(self.settings, self.backend, self.kb), model)
         self._runs: dict[str, _Run] = {}
 
     # --- public API ---------------------------------------------------------
+
+    def warm_up(self) -> None:
+        """Seed the knowledge base in the background (CLI/API startup)."""
+        threading.Thread(target=self.kb.warm_up, daemon=True, name="kb-warm-up").start()
 
     def start(self, objective: str) -> RunResult:
         objective = objective.strip()

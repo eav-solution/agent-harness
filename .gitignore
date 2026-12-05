@@ -1,7 +1,8 @@
 .env
 .venv/
 __pycache__/
-traces/
+traces/*
+!traces/.gitkeep
 *.egg-info/
 .superpowers/
 .claude/settings.local.json

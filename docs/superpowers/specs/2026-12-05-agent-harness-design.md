@@ -23,7 +23,7 @@ Bài tập đánh giá năng lực thiết kế agent harness: vòng lặp LLM �
 - Test: thành công, tool lỗi, approval, giới hạn thực thi.
 - README ngắn, dễ hiểu: cách chạy + test.
 
-**Không mục tiêu:** lưu run qua restart server, auth cho API, nhiều user, streaming, UI, đóng gói harness vào Docker (Docker chỉ dùng để chạy Qdrant), tích hợp hệ thống incident thật.
+**Không mục tiêu:** lưu run qua restart server, auth cho API, nhiều user, streaming, UI, tối ưu image Docker (bổ sung sau theo yêu cầu: `docker-compose.yml` chạy API + Qdrant), tích hợp hệ thống incident thật.
 
 **Anti-goal** (chạy được vẫn coi là hỏng):
 - Over-engineering: abstraction thừa, nhiều file/lớp không cần.

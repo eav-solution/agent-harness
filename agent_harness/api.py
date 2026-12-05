@@ -36,6 +36,7 @@ def create_app(harness: Harness | None = None) -> FastAPI:
             print(f"Error: {API_KEY_ERROR}", file=sys.stderr)
             raise SystemExit(2)
         harness = Harness()
+        harness.warm_up()
 
     log = logging.getLogger("agent_harness")  # uvicorn configures only its own loggers
     if not log.handlers:
