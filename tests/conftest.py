@@ -32,3 +32,49 @@ def kb():
     from agent_harness.knowledge_base import KnowledgeBase
 
     return KnowledgeBase(QdrantClient(":memory:"), fake_embed)
+
+
+from dataclasses import replace
+
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+
+
+class ScriptedModel(GenericFakeChatModel):
+    """Returns pre-scripted AIMessages in order; ignores tool binding."""
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+def call(name: str, args: dict, id: str = "c1") -> AIMessage:
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": id}])
+
+
+def final(text: str = "done") -> AIMessage:
+    return AIMessage(content=text)
+
+
+def bad_call(id: str = "b1") -> AIMessage:
+    return AIMessage(
+        content="",
+        invalid_tool_calls=[
+            {"name": "get_service_status", "args": "{oops", "id": id, "error": "bad json", "type": "invalid_tool_call"}
+        ],
+    )
+
+
+@pytest.fixture
+def make_harness(settings, kb):
+    from agent_harness.harness import Harness
+    from agent_harness.tools import MockBackend
+
+    def factory(responses, **overrides):
+        return Harness(
+            settings=replace(settings, **overrides),
+            model=ScriptedModel(messages=iter(responses)),
+            kb=kb,
+            backend=MockBackend(slow_seconds=0.5),
+        )
+
+    return factory
