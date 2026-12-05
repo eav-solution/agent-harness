@@ -1,68 +1,70 @@
-# Agent Harness cho Operations Assistant — Design
+# Agent Harness for an Operations Assistant — Design
 
-Ngày: 2026-12-05
+Date: 2026-12-05
 
-## 1. Mục đích
+> Historical design record. Names may have changed since (for example the knowledge base now lives in `knowledge_base/*.md` and Docker Compose was added); see `README.md` and `docs/REPORT.md` for the current state.
 
-Bài tập đánh giá năng lực thiết kế agent harness: vòng lặp LLM ↔ tool, state, xử lý lỗi, safety control, observability, test. Người chấm đọc code, chạy test, có thể chạy CLI/API với key của họ.
+## 1. Purpose
 
-Ưu tiên: mỗi tiêu chí chấm map thấy rõ vào một chỗ cụ thể trong code. Đơn giản, không phức tạp hóa.
+An assessment of agent-harness design skills: LLM ↔ tool loop, state, error handling, safety controls, observability, tests. Reviewers read the code, run the tests and may run the CLI/API with their own key.
 
-## 2. Mục tiêu / không mục tiêu / anti-goal
+Priority: every grading criterion maps visibly to one specific place in the code. Simple, no over-complication.
 
-**Mục tiêu** (từ đề bài + output requirements):
-- Nhận objective qua **cả CLI và HTTP API**.
-- Vòng lặp LLM ↔ tool, gọi **LLM thật**.
-- Validate input + output của tool.
-- Giữ state + lịch sử thực thi.
-- Xử lý lỗi tool, timeout, retry, LLM trả output sai định dạng.
-- Chặn vòng lặp vô hạn bằng giới hạn bước + thời gian.
-- Bắt buộc người dùng duyệt trước `create_incident`.
-- Log/trace mỗi lần chạy.
-- 3 mock tool.
-- Test: thành công, tool lỗi, approval, giới hạn thực thi.
-- README ngắn, dễ hiểu: cách chạy + test.
+## 2. Goals / non-goals / anti-goals
 
-**Không mục tiêu:** lưu run qua restart server, auth cho API, nhiều user, streaming, UI, tối ưu image Docker (bổ sung sau theo yêu cầu: `docker-compose.yml` chạy API + Qdrant), tích hợp hệ thống incident thật.
+**Goals** (from the brief + output requirements):
+- Accept an objective via **both CLI and HTTP API**.
+- LLM ↔ tool loop calling a **real LLM**.
+- Validate tool input and output.
+- Keep state and execution history.
+- Handle tool errors, timeouts, retries and malformed LLM output.
+- Prevent infinite loops with step and time limits.
+- Require user approval before `create_incident`.
+- Log/trace every run.
+- 3 mock tools.
+- Tests: success, tool failure, approval, execution limits.
+- Short, clear README: how to run and test.
 
-**Anti-goal** (chạy được vẫn coi là hỏng):
-- Over-engineering: abstraction thừa, nhiều file/lớp không cần.
-- Test gọi mạng / cần API key.
-- Có đường nào gọi `create_incident` mà không qua duyệt.
-- Dùng API deprecated (`create_react_agent`).
+**Non-goals:** keeping runs across server restarts, API auth, multiple users, streaming, UI, Docker image optimisation (added later on request: `docker-compose.yml` running the API + Qdrant), integration with a real incident system.
 
-## 3. Ràng buộc (người dùng đã chốt)
+**Anti-goals** (counts as broken even if it runs):
+- Over-engineering: needless abstractions, extra files or layers.
+- Tests that call the network or need an API key.
+- Any path that calls `create_incident` without approval.
+- Using a deprecated API (`create_react_agent`).
+
+## 3. Constraints (agreed with the user)
 
 - Python.
-- **`langchain.agents.create_agent`** (agent dựng sẵn trên LangGraph, LangChain v1+) + middleware. Không dùng `create_react_agent` (deprecated từ LangGraph v1).
-- LLM: OpenAI qua `init_chat_model`, model mặc định `openai:gpt-6-luna` (ID `gpt-6-luna` đã đối chiếu tài liệu OpenAI). Key + model trong `.env` (có `.env.example`). Người dùng sẽ tự thêm key.
-- Từ chối duyệt → báo LLM bị từ chối, LLM tự viết câu trả lời cuối; **cấm hỏi duyệt lại `create_incident` trong cùng run**.
+- **`langchain.agents.create_agent`** (prebuilt agent on LangGraph, LangChain v1+) + middleware. No `create_react_agent` (deprecated since LangGraph v1).
+- LLM: OpenAI via `init_chat_model`, default model `openai:gpt-6-luna` (ID `gpt-6-luna` checked against OpenAI docs). Key + model in `.env` (with `.env.example`). The user adds the key.
+- Rejected approval → tell the LLM it was rejected, the LLM writes the final answer itself; **never ask again for `create_incident` approval in the same run**.
 
-## 4. Approaches đã xét
+## 4. Approaches considered
 
-| Cách | Trade-off | Kết quả |
+| Approach | Trade-off | Outcome |
 |---|---|---|
-| A. Agent dựng sẵn + middleware (`create_agent`) | Ít code, middleware có sẵn phủ approval / limit / retry; phần thiếu tự viết middleware nhỏ | **Người dùng chọn** |
-| B. Tự dựng `StateGraph` (agent → guard → approval → tools) | Kiểm soát hoàn toàn, thấy rõ loop; nhiều code hơn | Không chọn |
-| C. Tự viết loop không LangGraph | Trái ràng buộc LangGraph | Loại |
+| A. Prebuilt agent + middleware (`create_agent`) | Little code; built-in middleware covers approval / limits / retry; small custom middleware for the gaps | **Chosen by the user** |
+| B. Hand-built `StateGraph` (agent → guard → approval → tools) | Full control, loop is explicit; more code | Not chosen |
+| C. Hand-written loop without LangGraph | Violates the LangGraph constraint | Rejected |
 
-Ban đầu người dùng chọn `create_react_agent`; recon phát hiện nó deprecated, người dùng đồng ý chuyển sang `create_agent`.
+The user first picked `create_react_agent`; recon found it deprecated and the user agreed to switch to `create_agent`.
 
-## 5. Thiết kế
+## 5. Design
 
-### 5.1 Cấu trúc file
+### 5.1 File layout
 
 ```
 agent_harness/
   __init__.py
-  config.py       # đọc .env: model, limits
-  tools.py        # 3 mock tool, Pydantic schema input/output, timeout wrapper, lỗi tùy biến
-  middleware.py   # middleware tự viết: time limit, malformed guard, rejection guard, trace
+  config.py       # reads .env: model, limits
+  tools.py        # 3 mock tools, Pydantic input/output schemas, timeout wrapper, custom errors
+  middleware.py   # custom middleware: time limit, malformed guard, rejection guard, trace
   harness.py      # build_agent(model=None), Harness.start / resume / get
   cli.py          # python -m agent_harness.cli "objective"
   api.py          # FastAPI app
 tests/
-  conftest.py     # fake chat model theo kịch bản, fixture harness
+  conftest.py     # scripted fake chat model, harness fixture
   test_tools.py
   test_harness.py
   test_api.py
@@ -73,62 +75,62 @@ README.md
 
 Dependencies: `langchain` (>=1.x), `langchain-openai`, `langgraph`, `qdrant-client`, `fastapi`, `uvicorn`, `pydantic`, `python-dotenv`. Dev: `pytest`, `httpx` (TestClient).
 
-### 5.2 Lõi: `Harness`
+### 5.2 Core: `Harness`
 
-CLI và API là vỏ mỏng trên cùng lõi:
+The CLI and API are thin shells over the same core:
 
-- `start(objective) -> RunResult`: tạo `run_id` (uuid), dùng làm `thread_id`, invoke agent tới khi xong hoặc interrupt.
-- `resume(run_id, approved: bool, comment: str | None) -> RunResult`: map sang `Command(resume={"decisions": [...]})`, invoke tiếp.
-- `get(run_id) -> RunResult`: đọc state hiện tại.
+- `start(objective) -> RunResult`: create a `run_id` (uuid), use it as `thread_id`, invoke the agent until it finishes or is interrupted.
+- `resume(run_id, approved: bool, comment: str | None) -> RunResult`: map to `Command(resume={"decisions": [...]})` and invoke again.
+- `get(run_id) -> RunResult`: read the current state.
 
-`RunResult`: `run_id`, `status`, `final_answer`, `pending_approval` (danh sách tool call `create_incident` đang chờ: name + args), `history` (các lần gọi tool: tên, args, kết quả/lỗi, số lần thử, thời gian), `steps` (số lần gọi model), `trace_path`.
+`RunResult`: `run_id`, `status`, `final_answer`, `pending_approval` (pending `create_incident` tool calls: name + args), `history` (tool calls: name, args, result/error, attempt number, latency), `steps` (number of model calls), `trace_path`.
 
 **Status:** `running` | `awaiting_approval` | `completed` | `failed` | `limit_exceeded`.
 
-State: messages trong checkpoint (`MemorySaver`, in-memory) + registry `dict[run_id → metadata]` (objective, status, thời điểm bắt đầu). Restart mất run đang chờ — chấp nhận (ponytail comment ghi đường nâng cấp: `SqliteSaver`).
+State: messages in the checkpoint (`MemorySaver`, in-memory) + a `dict[run_id → metadata]` registry (objective, status, start time). A restart loses pending runs — accepted (a ponytail comment names the upgrade path: `SqliteSaver`).
 
-`build_agent` nhận `model` tùy chọn để test inject fake model; mặc định `init_chat_model(settings.model)`.
+`build_agent` takes an optional `model` so tests can inject a fake model; default is `init_chat_model(settings.model)`.
 
-### 5.3 Middleware (thứ tự quan trọng)
+### 5.3 Middleware (order matters)
 
-Có sẵn:
-- `HumanInTheLoopMiddleware(interrupt_on={"create_incident": {"allowed_decisions": ["approve", "reject"]}})`. Không cho `edit` (giữ đơn giản). Batched mode: một quyết định của người dùng áp cho mọi `create_incident` đang chờ trong lượt đó.
-- `ModelCallLimitMiddleware(thread_limit=MAX_STEPS, exit_behavior="end")` — đếm qua cả lần resume (thread = run).
-- `ToolCallLimitMiddleware` — giới hạn tổng tool call / run (vd `MAX_STEPS * 2`) như lưới an toàn.
-- `ToolRetryMiddleware(max_retries=TOOL_MAX_RETRIES, retry_on=(ToolTimeoutError, TransientToolError), on_failure="continue")` — chỉ retry lỗi tạm thời; lỗi validation không retry. Hết lượt → ToolMessage lỗi gửi LLM.
-- `ModelRetryMiddleware` — retry lỗi gọi API LLM.
+Built-in:
+- `HumanInTheLoopMiddleware(interrupt_on={"create_incident": {"allowed_decisions": ["approve", "reject"]}})`. No `edit` (keep it simple). Batched mode: one user decision applies to every pending `create_incident` in that turn.
+- `ModelCallLimitMiddleware(thread_limit=MAX_STEPS, exit_behavior="end")` — counts across resumes (thread = run).
+- `ToolCallLimitMiddleware` — total tool calls per run (e.g. `MAX_STEPS * 2`) as a safety net.
+- `ToolRetryMiddleware(max_retries=TOOL_MAX_RETRIES, retry_on=(ToolTimeoutError, TransientToolError), on_failure="continue")` — retries transient errors only; validation errors are not retried. When retries run out → error ToolMessage to the LLM.
+- `ModelRetryMiddleware` — retries LLM API call failures.
 
-Tự viết (mỗi cái nhỏ):
-- **TimeLimit**: trước mỗi lần gọi model, nếu thời gian chạy vượt `MAX_SECONDS` → kết thúc run, status `limit_exceeded`. Thời gian chờ người duyệt **không tính** (đo theo từng lần invoke: start và mỗi resume có ngân sách riêng).
-- **MalformedResponseGuard**: sau mỗi lần gọi model, nếu AIMessage có `invalid_tool_calls` (JSON args hỏng) hoặc rỗng hoàn toàn (không text, không tool call) → thêm message phản hồi lỗi, quay lại model; quá `MAX_MALFORMED_RETRIES` (mặc định 2) liên tiếp → status `failed`. Tool không tồn tại / args sai schema: tool node của `create_agent` đã trả lỗi về model — builder xác nhận hành vi này và có test.
-- **PreApprovalGuard**: chạy **trước** interrupt của HITL, cho mọi `create_incident` mà model yêu cầu:
-  - args sai schema (vd `severity="urgent"`) → trả ToolMessage lỗi validation về LLM, **không** hỏi người duyệt (không bắt người duyệt một call chắc chắn hỏng);
-  - trong run đã có `create_incident` bị từ chối → trả ToolMessage "blocked: user rejected incident creation earlier in this run", không hỏi duyệt lại.
-  Call đã bị guard xử lý không được tới HITL. Thứ tự với HITL phải cố định và có test.
-- **Trace**: ghi JSONL vào `traces/<run_id>.jsonl` + log gọn ra console (stdlib `logging`). Sự kiện: `run_started`, `model_call` (latency, tool calls yêu cầu, token usage nếu có), `tool_call` (mỗi lần thử: args, kết quả/lỗi, latency, attempt), `approval_requested`, `approval_decision`, `limit_hit`, `malformed_response`, `run_finished` (status). Đặt **bên trong** ToolRetry để từng attempt được ghi.
+Custom (each small):
+- **TimeLimit**: before each model call, if elapsed time exceeds `MAX_SECONDS` → end the run with status `limit_exceeded`. Time spent waiting for approval **does not count** (measured per invoke: start and each resume get their own budget).
+- **MalformedResponseGuard**: after each model call, if the AIMessage has `invalid_tool_calls` (broken JSON args) or is completely empty (no text, no tool call) → add an error feedback message and go back to the model; more than `MAX_MALFORMED_RETRIES` (default 2) in a row → status `failed`. Unknown tool / args failing the schema: `create_agent`'s tool node already returns the error to the model — the builder confirms this behaviour and tests it.
+- **PreApprovalGuard**: runs **before** the HITL interrupt, for every `create_incident` the model requests:
+  - args failing the schema (e.g. `severity="urgent"`) → return a validation-error ToolMessage to the LLM, **without** asking the approver (never make a human approve a call that is certain to fail);
+  - a `create_incident` was already rejected in this run → return the ToolMessage "blocked: user rejected incident creation earlier in this run", without asking again.
+  Calls handled by the guard never reach HITL. The order relative to HITL must be fixed and tested.
+- **Trace**: write JSONL to `traces/<run_id>.jsonl` + a compact console log (stdlib `logging`). Events: `run_started`, `model_call` (latency, requested tool calls, token usage if available), `tool_call` (every attempt: args, result/error, latency, attempt), `approval_requested`, `approval_decision`, `limit_hit`, `malformed_response`, `run_finished` (status). Placed **inside** ToolRetry so every attempt is recorded.
 
-Harness suy ra status cuối từ state (vd limit middleware đã kích hoạt, cờ failed của guard) — builder chọn cách đọc cụ thể.
+The harness derives the final status from state (e.g. a limit middleware fired, the guard's failed flag) — the builder picks how to read it.
 
 ### 5.4 Mock tools (`tools.py`)
 
-Mỗi tool: Pydantic `args_schema` cho input, Pydantic model cho output (wrapper validate output; sai → `ToolOutputError`, không retry). Timeout: wrapper chạy tool trong `ThreadPoolExecutor`, `future.result(timeout=TOOL_TIMEOUT_SECONDS)` → `ToolTimeoutError` (ponytail comment: thread bị bỏ chạy tiếp, chấp nhận cho mock).
+Each tool: Pydantic `args_schema` for input, a Pydantic model for output (a wrapper validates output; invalid → `ToolOutputError`, not retried). Timeout: the wrapper runs the tool in a `ThreadPoolExecutor`, `future.result(timeout=TOOL_TIMEOUT_SECONDS)` → `ToolTimeoutError` (ponytail comment: the abandoned thread keeps running, accepted for mocks).
 
-- `search_knowledge_base(query)`: `query` 1–200 ký tự. **Vector search trên Qdrant local** (người dùng yêu cầu).
-  - Dữ liệu: 4–5 runbook mẫu (payment-api, database failover, severity guide, on-call escalation…), tự nạp ở lần gọi tool đầu tiên nếu collection chưa có (lazy — Qdrant chưa chạy thì các tool khác vẫn dùng được).
-  - Embedding chạy thật: OpenAI `text-embedding-3-small` (dùng chung key). Hàm embedding được inject; test dùng embedding giả xác định, không mạng.
-  - Trả tối đa 3 kết quả `{title, snippet, score}`, lọc theo ngưỡng score (dưới ngưỡng → rỗng).
-  - Lỗi Qdrant/embedding (kết nối, timeout) → `TransientToolError` (được retry).
-  - Chế độ Qdrant: **server chạy bằng Docker** (người dùng chốt), `QdrantClient(url=QDRANT_URL)`, mặc định `http://localhost:6333`. README hướng dẫn `docker run -p 6333:6333 qdrant/qdrant`. Test dùng `QdrantClient(":memory:")` — không cần Docker khi chạy test.
-- `get_service_status(service_name)`: `service_name` regex `^[a-z0-9-]{1,50}$`. Dữ liệu:
+- `search_knowledge_base(query)`: `query` 1–200 characters. **Vector search on a local Qdrant** (requested by the user).
+  - Data: 4–5 sample runbooks (payment-api, database failover, severity guide, on-call escalation…), seeded on the first tool call if the collection does not exist (lazy — the other tools still work if Qdrant is not running).
+  - Real embeddings: OpenAI `text-embedding-3-small` (same key). The embedding function is injected; tests use a deterministic fake embedding, no network.
+  - Returns at most 3 results `{title, snippet, score}`, filtered by a score threshold (below threshold → empty).
+  - Qdrant/embedding errors (connection, timeout) → `TransientToolError` (retried).
+  - Qdrant mode: **server run with Docker** (agreed with the user), `QdrantClient(url=QDRANT_URL)`, default `http://localhost:6333`. README explains `docker run -p 6333:6333 qdrant/qdrant`. Tests use `QdrantClient(":memory:")` — no Docker needed to run tests.
+- `get_service_status(service_name)`: `service_name` regex `^[a-z0-9-]{1,50}$`. Data:
   - `payment-api`: degraded · `auth-service`: operational · `search-service`: down
-  - `flaky-service`: lần gọi đầu mỗi run ném `TransientToolError`, sau đó OK → demo retry
-  - `slow-service`: ngủ lâu hơn timeout → demo timeout
-  - `corrupt-service`: trả payload sai schema → demo output validation
-  - tên khác → `ToolInputError("unknown service")`, trả về LLM, không retry
+  - `flaky-service`: the first call of each run raises `TransientToolError`, then succeeds → retry demo
+  - `slow-service`: sleeps longer than the timeout → timeout demo
+  - `corrupt-service`: returns a payload that fails the schema → output validation demo
+  - any other name → `ToolInputError("unknown service")`, returned to the LLM, not retried
   - Output: `{service_name, status: operational|degraded|down, details, checked_at}`.
-- `create_incident(title, description, severity)`: `title` 5–120, `description` 10–2000, `severity` ∈ `low|medium|high|critical`. Lưu vào list in-memory, trả `{incident_id: "INC-xxxx", status: "created", ...}`.
+- `create_incident(title, description, severity)`: `title` 5–120, `description` 10–2000, `severity` ∈ `low|medium|high|critical`. Stored in an in-memory list, returns `{incident_id: "INC-xxxx", status: "created", ...}`.
 
-Trạng thái "lần gọi đầu" của `flaky-service` phải reset được trong test.
+The "first call" state of `flaky-service` must be resettable in tests.
 
 ### 5.5 Config (`.env`)
 
@@ -144,63 +146,63 @@ QDRANT_URL=http://localhost:6333
 QDRANT_COLLECTION=runbooks
 ```
 
-`python-dotenv` + `os.getenv` với default. Không dùng pydantic-settings.
+`python-dotenv` + `os.getenv` with defaults. No pydantic-settings.
 
 ### 5.6 CLI
 
 `python -m agent_harness.cli "Check payment-api and open an incident if it is degraded"`
 
-In từng bước gọn (tool gì, kết quả tóm tắt). Gặp interrupt: in title / description / severity, hỏi `Approve? [y/N]`, nếu N hỏi lý do tùy chọn. Cuối: câu trả lời, status, run_id, đường dẫn trace. Exit code 0 nếu `completed`, khác 0 nếu không.
+Prints each step compactly (which tool, short result). On an interrupt: prints title / description / severity, asks `Approve? [y/N]`, and on N asks for an optional reason. At the end: the answer, status, run_id, trace path. Exit code 0 if `completed`, non-zero otherwise.
 
 ### 5.7 HTTP API (FastAPI)
 
-- `POST /runs` body `{objective}` → `RunResult` (`completed` hoặc `awaiting_approval` …).
-- `POST /runs/{run_id}/approval` body `{approved: bool, comment?: str}` → `RunResult`. 404 nếu run không tồn tại, 409 nếu run không ở `awaiting_approval`.
+- `POST /runs` body `{objective}` → `RunResult` (`completed` or `awaiting_approval` …).
+- `POST /runs/{run_id}/approval` body `{approved: bool, comment?: str}` → `RunResult`. 404 if the run does not exist, 409 if the run is not `awaiting_approval`.
 - `GET /runs/{run_id}` → `RunResult`.
-- Lỗi validation body: 422 mặc định của FastAPI.
+- Body validation errors: FastAPI's default 422.
 
-Endpoint sync (FastAPI chạy trong threadpool). Một process.
+Sync endpoints (FastAPI runs them in a threadpool). One process.
 
 ### 5.8 System prompt
 
-Ngắn: trợ lý vận hành; dùng tool để tra trạng thái / runbook trước khi kết luận; chỉ đề xuất `create_incident` khi có bằng chứng sự cố và phù hợp objective; chọn severity theo severity guide; nếu bị từ chối thì không thử lại, tóm tắt tình hình.
+Short: an operations assistant; use tools to look up status / runbooks before concluding; only propose `create_incident` with evidence of an incident and when it fits the objective; pick severity from the severity guide; if rejected, do not retry, summarise the situation.
 
-### 5.9 Test (pytest, không mạng)
+### 5.9 Tests (pytest, no network)
 
-Fake chat model theo kịch bản trong `conftest.py` (trả lần lượt các AIMessage định sẵn; hỗ trợ `bind_tools`). Mỗi test reset dữ liệu mock.
+A scripted fake chat model in `conftest.py` (returns predefined AIMessages in order; supports `bind_tools`). Each test resets the mock data.
 
-Tối thiểu:
-1. **Thành công**: gọi `get_service_status("auth-service")` rồi trả lời → `completed`, history có tool call, file trace có `run_started` … `run_finished`.
-2. **Tool lỗi**: `flaky-service` retry rồi OK (history có 2 attempt); `slow-service` timeout hết retry → ToolMessage lỗi, run vẫn `completed`; service lạ → lỗi validation về LLM, không retry; `corrupt-service` → lỗi output validation.
-3. **Input validation**: `create_incident` với severity `"urgent"` → lỗi về LLM, **không interrupt**, tool không chạy; `get_service_status` tên sai regex → lỗi về LLM.
-3b. **Knowledge base**: Qdrant `:memory:` + embedding giả → query khớp runbook trả đúng tài liệu; query không liên quan → rỗng.
-4. **LLM sai định dạng**: `invalid_tool_calls` một lần → phục hồi `completed`; liên tục → `failed`.
-5. **Approval**: approve → incident được tạo; reject → không có incident, có câu trả lời cuối; sau reject model gọi lại `create_incident` → bị chặn, không interrupt lần hai.
-6. **Giới hạn**: model gọi tool mãi → `limit_exceeded` tại `MAX_STEPS`; `MAX_SECONDS` nhỏ + bước chậm → `limit_exceeded`.
+Minimum:
+1. **Success**: call `get_service_status("auth-service")` then answer → `completed`, history has the tool call, the trace file has `run_started` … `run_finished`.
+2. **Tool failure**: `flaky-service` retries then succeeds (history has 2 attempts); `slow-service` times out on every retry → error ToolMessage, run still `completed`; unknown service → validation error to the LLM, no retry; `corrupt-service` → output validation error.
+3. **Input validation**: `create_incident` with severity `"urgent"` → error to the LLM, **no interrupt**, tool does not run; `get_service_status` with a name failing the regex → error to the LLM.
+3b. **Knowledge base**: Qdrant `:memory:` + fake embedding → a query matching a runbook returns the right document; an unrelated query → empty.
+4. **Malformed LLM output**: `invalid_tool_calls` once → recovers to `completed`; repeatedly → `failed`.
+5. **Approval**: approve → incident created; reject → no incident, a final answer exists; after a reject the model calls `create_incident` again → blocked, no second interrupt.
+6. **Limits**: model calls tools forever → `limit_exceeded` at `MAX_STEPS`; small `MAX_SECONDS` + slow step → `limit_exceeded`.
 7. **API**: `POST /runs` → `awaiting_approval` → `POST /approval` → `completed`; 404 / 409.
-8. **Live smoke test** (tùy chọn): gọi LLM thật, tự skip nếu không có `OPENAI_API_KEY`.
+8. **Live smoke test** (optional): calls the real LLM, skips itself without `OPENAI_API_KEY`.
 
 ### 5.10 README
 
-Tiếng Anh, ngắn: cài đặt (`pip install -e ".[dev]"`), tạo `.env`, chạy CLI, chạy API (kèm ví dụ `curl`), chạy test, sơ đồ ngắn map yêu cầu → chỗ trong code.
+English, short: install (`pip install -e ".[dev]"`), create `.env`, run the CLI, run the API (with `curl` examples), run the tests, a short map from requirement → place in the code.
 
-## 6. Để lại cho builder
+## 6. Left to the builder
 
-- Cách đọc state để suy ra status cuối (limit / failed).
-- Cách hiện thực từng middleware tự viết với API middleware của LangChain v1 (hooks `before_model` / `after_model` / `wrap_tool_call`, `jump_to`).
-- Thứ tự middleware chính xác, miễn đúng các ràng buộc ở 5.3.
-- Chi tiết fake model, nội dung runbook mẫu, định dạng log console.
+- How to read state to derive the final status (limit / failed).
+- How to implement each custom middleware with the LangChain v1 middleware API (hooks `before_model` / `after_model` / `wrap_tool_call`, `jump_to`).
+- The exact middleware order, as long as the constraints in 5.3 hold.
+- Fake model details, sample runbook content, console log format.
 
-## 7. Quyết định do tôi (Claude) đưa ra — người dùng chưa xác nhận riêng
+## 7. Decisions made by Claude — not separately confirmed by the user
 
-- Python; FastAPI; `MemorySaver` in-memory.
-- Chỉ approve/reject, không edit; một quyết định áp cho mọi call đang chờ trong lượt.
-- Thời gian chờ duyệt không tính vào `MAX_SECONDS`.
-- Giá trị limit mặc định ở 5.5.
-- Mock service đặc biệt (`flaky`, `slow`, `corrupt`).
-- Trace JSONL trong `traces/`.
-- README tiếng Anh.
-- Live smoke test tự skip.
-- Validate args `create_incident` trước khi hỏi duyệt (từ builder check).
-- Embedding OpenAI `text-embedding-3-small`; tự nạp runbook (lazy); ngưỡng score.
-- Chỉ `docker run` trong README, không thêm docker-compose.
+- Python; FastAPI; in-memory `MemorySaver`.
+- Approve/reject only, no edit; one decision applies to every pending call in the turn.
+- Time waiting for approval does not count toward `MAX_SECONDS`.
+- Default limit values in 5.5.
+- Special mock services (`flaky`, `slow`, `corrupt`).
+- JSONL traces in `traces/`.
+- README in English.
+- Live smoke test skips itself.
+- Validate `create_incident` args before asking for approval (from the builder check).
+- OpenAI `text-embedding-3-small` embeddings; lazy runbook seeding; score threshold.
+- Only `docker run` in the README, no docker-compose (later superseded: docker-compose was added on request).

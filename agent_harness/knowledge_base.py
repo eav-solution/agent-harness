@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from pathlib import Path
 from typing import Callable
 
 from pydantic import BaseModel, Field
@@ -15,35 +16,16 @@ from agent_harness.tools import TransientToolError
 
 Embedder = Callable[[list[str]], list[list[float]]]
 
-RUNBOOKS: list[dict[str, str]] = [
-    {
-        "title": "Payment-api degradation runbook",
-        "content": "When payment-api is degraded with high latency or errors: check the payment database "
-        "connection pool, recent deploys and the upstream card processor. Roll back the last deploy if "
-        "latency rose after it. Open a high severity incident if checkout errors exceed 2%.",
-    },
-    {
-        "title": "Database failover procedure",
-        "content": "Database failover: confirm the primary is unhealthy, promote the replica with the "
-        "failover script, update the connection endpoint and verify writes. Expect 1-2 minutes of "
-        "read-only mode during failover.",
-    },
-    {
-        "title": "Incident severity guide",
-        "content": "Severity: critical = full outage or data loss; high = core feature degraded for many "
-        "users; medium = partial degradation with workaround; low = minor issue, no customer impact.",
-    },
-    {
-        "title": "On-call escalation policy",
-        "content": "On-call escalation: page the primary on-call engineer; if no ack in 10 minutes, page "
-        "the secondary; escalate critical incidents to the engineering manager immediately.",
-    },
-    {
-        "title": "Auth-service login failures",
-        "content": "Auth-service login failures: check the identity provider status, token signing key "
-        "rotation and clock skew. Restart auth-service pods if the token cache is corrupted.",
-    },
-]
+
+def load_documents(directory: str) -> list[dict[str, str]]:
+    """One document per *.md file: the first line is the title (a leading '#' is dropped), the rest is the content."""
+    documents = []
+    for path in sorted(Path(directory).glob("*.md")):
+        title, _, content = path.read_text(encoding="utf-8").partition("\n")
+        documents.append({"doc_id": path.stem, "title": title.lstrip("#").strip(), "content": content.strip()})
+    if not documents:
+        raise FileNotFoundError(f"no *.md documents in {Path(directory).resolve()}")
+    return documents
 
 
 class SearchInput(BaseModel):
@@ -62,32 +44,40 @@ class SearchOutput(BaseModel):
 
 class KnowledgeBase:
     def __init__(
-        self, client: QdrantClient, embed: Embedder, collection: str = "runbooks", score_threshold: float = 0.3
+        self,
+        client: QdrantClient,
+        embed: Embedder,
+        collection: str = "knowledge_base",
+        score_threshold: float = 0.3,
+        knowledge_base_dir: str = "knowledge_base",
     ):
         self.client = client
         self.embed = embed
         self.collection = collection
         self.score_threshold = score_threshold
+        self.documents = load_documents(knowledge_base_dir)
         self._seed_lock = threading.Lock()  # a timed-out first search may still be seeding when its retry starts
 
     def _ensure_seeded(self) -> None:
+        """Index the knowledge base files; re-index when a file was added, removed or edited."""
         with self._seed_lock:
-            self._seed_if_needed()
-
-    def _seed_if_needed(self) -> None:
-        exists = self.client.collection_exists(self.collection)
-        if exists and self.client.count(self.collection).count > 0:
-            return
-        texts = [f"{r['title']}. {r['content']}" for r in RUNBOOKS]
-        vectors = self.embed(texts)
-        if not exists:
+            exists = self.client.collection_exists(self.collection)
+            # scroll returns points ordered by id = position in self.documents; +1 catches a removed file
+            stored = self.client.scroll(self.collection, limit=len(self.documents) + 1)[0] if exists else []
+            if [p.payload for p in stored] == self.documents:
+                return
+            vectors = self.embed([f"{r['title']}. {r['content']}" for r in self.documents])
+            if exists:
+                self.client.delete_collection(self.collection)
             self.client.create_collection(
                 self.collection, vectors_config=VectorParams(size=len(vectors[0]), distance=Distance.COSINE)
             )
-        self.client.upsert(
-            self.collection,
-            points=[PointStruct(id=i, vector=v, payload=r) for i, (v, r) in enumerate(zip(vectors, RUNBOOKS))],
-        )
+            self.client.upsert(
+                self.collection,
+                points=[
+                    PointStruct(id=i, vector=v, payload=r) for i, (v, r) in enumerate(zip(vectors, self.documents))
+                ],
+            )
 
     def warm_up(self) -> None:
         """Best-effort seeding at startup so the first search is not slowed by a cold seed."""
@@ -106,7 +96,7 @@ class KnowledgeBase:
             raise TransientToolError(f"knowledge base unavailable: {exc}") from exc
         return SearchOutput(
             results=[
-                SearchHit(title=h.payload["title"], snippet=h.payload["content"][:300], score=round(h.score, 3))
+                SearchHit(title=h.payload["title"], snippet=h.payload["content"][:1500], score=round(h.score, 3))
                 for h in hits
             ]
         )
@@ -123,4 +113,5 @@ def default_knowledge_base(settings: Settings) -> KnowledgeBase:
         QdrantClient(url=settings.qdrant_url, timeout=5, check_compatibility=False),
         openai_embedder(settings.embedding_model),
         collection=settings.qdrant_collection,
+        knowledge_base_dir=settings.knowledge_base_dir,
     )

@@ -81,6 +81,19 @@ The tests use a scripted fake LLM and in-memory Qdrant, so they need no API key,
 | Approval before `create_incident` | `HumanInTheLoopMiddleware` + `IncidentGuardMiddleware` (no re-ask after a reject) |
 | Logs / traces | `TraceMiddleware` + `Tracer` → `traces/<run_id>.jsonl` and console |
 
+## Knowledge base
+
+Knowledge base documents (runbooks) are plain files in [`knowledge_base/`](knowledge_base/): one `*.md` per document, first line `# Title`, the rest is the content. They are indexed into Qdrant at startup and re-indexed when a file is added, removed or edited. With Docker Compose, edit a file then run `docker compose restart agent-harness`.
+
+Mock dataset: 6 ops runbooks written for the demo services, plus 28 security incident-response runbooks (`hf-*.md`) imported from the public HuggingFace dataset [AriaAICompany/incident-rag-runbooks](https://huggingface.co/datasets/AriaAICompany/incident-rag-runbooks) (CC-BY-4.0, synthetic; English, current versions only). Re-import the pinned revision with `python scripts/fetch_hf_knowledge_base.py`.
+
+The whole knowledge base is published as [eav-solution/agent-harness-runbooks](https://huggingface.co/datasets/eav-solution/agent-harness-runbooks). To publish a new version:
+
+```bash
+uv run python scripts/export_hf_dataset.py
+uvx --from huggingface_hub hf upload eav-solution/agent-harness-runbooks dist/hf-dataset . --repo-type dataset
+```
+
 ## Demo services
 
 `get_service_status` knows about these services:

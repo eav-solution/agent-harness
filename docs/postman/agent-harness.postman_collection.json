@@ -1,0 +1,725 @@
+{
+  "info": {
+    "name": "Ops Agent Harness",
+    "description": "HTTP API of the Ops Agent Harness (see docs/REPORT.md).\n\nStart the API with `uvicorn --factory agent_harness.api:create_app` or `docker compose up`, then run the folders in order. `runId` is saved by each folder's first request.\n\nRuns are LLM-driven, so tests assert the run status and tool history, never the answer text.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8000"
+    },
+    {
+      "key": "runId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Happy path - approval",
+      "item": [
+        {
+          "name": "Start run (payment-api, pauses for approval)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs"
+              ]
+            },
+            "description": "payment-api is degraded in the mock, so the agent should propose create_incident and pause.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"objective\": \"Check payment-api and open an incident if it is degraded\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is awaiting_approval', () => pm.expect(body.status).to.eql('awaiting_approval'));",
+                  "pm.test('pending create_incident', () => pm.expect(body.pending_approval[0].tool).to.eql('create_incident'));",
+                  "pm.collectionVariables.set('runId', pm.response.json().run_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get run (awaiting approval)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{runId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{runId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is awaiting_approval', () => pm.expect(body.status).to.eql('awaiting_approval'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Approve incident",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{runId}}/approval",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{runId}}",
+                "approval"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approved\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is completed', () => pm.expect(body.status).to.eql('completed'));",
+                  "pm.test('create_incident ran', () => pm.expect(body.history.some(h => h.tool === 'create_incident' && h.ok)).to.be.true);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get run (completed)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{runId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{runId}}"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is completed', () => pm.expect(body.status).to.eql('completed'));",
+                  "pm.test('has final answer', () => pm.expect(body.final_answer).to.be.a('string').and.not.empty);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Reject path",
+      "item": [
+        {
+          "name": "Start run (search-service, pauses for approval)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"objective\": \"Check search-service and open an incident if it is down\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is awaiting_approval', () => pm.expect(body.status).to.eql('awaiting_approval'));",
+                  "pm.collectionVariables.set('runId', pm.response.json().run_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject incident with comment",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{runId}}/approval",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{runId}}",
+                "approval"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approved\": false,\n  \"comment\": \"Already tracked in INC-0042, do not open a new one.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is completed', () => pm.expect(body.status).to.eql('completed'));",
+                  "pm.test('no incident created', () => pm.expect(body.history.some(h => h.tool === 'create_incident' && h.ok)).to.be.false);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "3. Read-only & error handling",
+      "item": [
+        {
+          "name": "No-incident question (tool + knowledge base)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"objective\": \"What is the status of auth-service, and what does the runbook say to check for login failures? Do not open an incident.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is completed', () => pm.expect(body.status).to.eql('completed'));",
+                  "pm.test('no incident created', () => pm.expect(body.history.some(h => h.tool === 'create_incident' && h.ok)).to.be.false);",
+                  "pm.collectionVariables.set('runId', pm.response.json().run_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Transient failure is retried (flaky-service)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs"
+              ]
+            },
+            "description": "flaky-service fails every odd call; ToolRetryMiddleware retries it.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"objective\": \"Check the status of flaky-service. Do not open an incident.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is completed', () => pm.expect(body.status).to.eql('completed'));",
+                  "pm.test('second attempt succeeded', () => pm.expect(body.history.some(h => h.tool === 'get_service_status' && h.attempt > 1 && h.ok)).to.be.true);",
+                  "pm.collectionVariables.set('runId', pm.response.json().run_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tool timeout (slow-service)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs"
+              ]
+            },
+            "description": "slow-service sleeps past TOOL_TIMEOUT_SECONDS; retried, then reported to the LLM. Takes ~15-20 s.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"objective\": \"Check the status of slow-service. Do not open an incident.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is completed', () => pm.expect(body.status).to.eql('completed'));",
+                  "pm.test('timeout recorded', () => pm.expect(body.history.some(h => (h.error || '').includes('timed out'))).to.be.true);",
+                  "pm.collectionVariables.set('runId', pm.response.json().run_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invalid tool output (corrupt-service)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs"
+              ]
+            },
+            "description": "corrupt-service returns a status outside the enum; output validation turns it into a tool error.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"objective\": \"Check the status of corrupt-service. Do not open an incident.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is completed', () => pm.expect(body.status).to.eql('completed'));",
+                  "pm.test('output rejected', () => pm.expect(body.history.some(h => !h.ok && (h.output || '').includes('invalid tool output'))).to.be.true);",
+                  "pm.collectionVariables.set('runId', pm.response.json().run_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unknown service",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"objective\": \"Check the status of billing-api. Do not open an incident.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is completed', () => pm.expect(body.status).to.eql('completed'));",
+                  "pm.test('tool error recorded', () => pm.expect(body.history.some(h => h.tool === 'get_service_status' && !h.ok)).to.be.true);",
+                  "pm.collectionVariables.set('runId', pm.response.json().run_id);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Validation & error responses",
+      "item": [
+        {
+          "name": "Blank objective -> 422",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"objective\": \"   \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 422', () => pm.response.to.have.status(422));",
+                  "pm.test('error detail', () => pm.expect(pm.response.json().detail).to.be.ok);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unknown run -> 404",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/runs/does-not-exist",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "does-not-exist"
+              ]
+            },
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('error detail', () => pm.expect(pm.response.json().detail).to.be.ok);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Approve unknown run -> 404",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs/does-not-exist/approval",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "does-not-exist",
+                "approval"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approved\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('error detail', () => pm.expect(pm.response.json().detail).to.be.ok);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Start run (completes, used for 409)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"objective\": \"What is the status of auth-service? Do not open an incident.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('status is completed', () => pm.expect(body.status).to.eql('completed'));",
+                  "pm.collectionVariables.set('runId', pm.response.json().run_id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Approve run not awaiting approval -> 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/runs/{{runId}}/approval",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "runs",
+                "{{runId}}",
+                "approval"
+              ]
+            },
+            "description": "",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approved\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 409', () => pm.response.to.have.status(409));",
+                  "pm.test('error detail', () => pm.expect(pm.response.json().detail).to.be.ok);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

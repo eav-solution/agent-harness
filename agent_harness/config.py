@@ -11,7 +11,8 @@ class Settings:
     model: str = "openai:gpt-6-luna"
     embedding_model: str = "text-embedding-3-small"
     qdrant_url: str = "http://localhost:6333"
-    qdrant_collection: str = "runbooks"
+    qdrant_collection: str = "knowledge_base"
+    knowledge_base_dir: str = "knowledge_base"
     max_steps: int = 10
     max_seconds: float = 60.0
     tool_timeout_seconds: float = 5.0
@@ -34,6 +35,7 @@ def load_settings() -> Settings:
         embedding_model=env("EMBEDDING_MODEL", d.embedding_model),
         qdrant_url=env("QDRANT_URL", d.qdrant_url),
         qdrant_collection=env("QDRANT_COLLECTION", d.qdrant_collection),
+        knowledge_base_dir=env("KNOWLEDGE_BASE_DIR", d.knowledge_base_dir),
         max_steps=env("MAX_STEPS", d.max_steps, int),
         max_seconds=env("MAX_SECONDS", d.max_seconds, float),
         tool_timeout_seconds=env("TOOL_TIMEOUT_SECONDS", d.tool_timeout_seconds, float),
