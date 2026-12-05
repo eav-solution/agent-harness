@@ -387,7 +387,7 @@
                 "runs"
               ]
             },
-            "description": "slow-service sleeps past TOOL_TIMEOUT_SECONDS; retried, then reported to the LLM. Takes ~15-20 s.",
+            "description": "slow-service sleeps past TOOL_TIMEOUT_SECONDS; retried, then reported to the LLM. Takes ~45 s (3 timed-out attempts of TOOL_TIMEOUT_SECONDS plus model calls).",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"objective\": \"Check the status of slow-service. Do not open an incident.\"\n}",
