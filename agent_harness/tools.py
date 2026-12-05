@@ -8,9 +8,8 @@ Error policy:
 
 from __future__ import annotations
 
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
@@ -96,24 +95,51 @@ class MockBackend:
         return incident
 
 
-_executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="tool")
+def _call_with_timeout(fn: Callable[..., Any], kwargs: dict, timeout: float) -> Any:
+    """Run fn in its own daemon thread so a hung call can never starve other tools."""
+    box: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            box["value"] = fn(**kwargs)
+        except BaseException as exc:  # re-raised in the caller's thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=target, daemon=True, name="tool")
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        # ponytail: the thread keeps running after a timeout; fine for mocks,
+        # real tools should use cancellable I/O (async + asyncio.wait_for).
+        raise ToolTimeoutError(f"timed out after {timeout}s")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def guarded(fn: Callable[..., Any], output_model: type[BaseModel], timeout: float) -> Callable[..., dict]:
     """Run fn with a timeout and validate its output against output_model."""
 
     def run(**kwargs: Any) -> dict:
-        future = _executor.submit(fn, **kwargs)
-        try:
-            raw = future.result(timeout=timeout)
-        except FutureTimeout:
-            # ponytail: the worker thread keeps running after a timeout; fine for mocks,
-            # real tools should use cancellable I/O (async + asyncio.wait_for).
-            raise ToolTimeoutError(f"timed out after {timeout}s") from None
+        raw = _call_with_timeout(fn, kwargs, timeout)
         try:
             return output_model.model_validate(raw).model_dump(mode="json")
         except ValidationError as exc:
             raise ToolException(f"invalid tool output: {exc.errors(include_url=False)}") from None
+
+    return run
+
+
+def _no_timeout_retry(fn: Callable[..., dict]) -> Callable[..., dict]:
+    """For side-effecting tools: a timeout means the outcome is unknown, so never retry it."""
+
+    def run(**kwargs: Any) -> dict:
+        try:
+            return fn(**kwargs)
+        except ToolTimeoutError as exc:
+            raise ToolException(
+                f"{exc}; outcome unknown - the action may still complete. Do not retry; tell the user to verify."
+            ) from None
 
     return run
 
@@ -129,7 +155,7 @@ def build_tools(settings: Settings, backend: MockBackend, kb: KnowledgeBase | No
             handle_tool_error=True,
         ),
         StructuredTool.from_function(
-            guarded(backend.create_incident, IncidentOutput, timeout),
+            _no_timeout_retry(guarded(backend.create_incident, IncidentOutput, timeout)),
             name="create_incident",
             description=(
                 "Open an incident in the incident management system. Requires human approval. "

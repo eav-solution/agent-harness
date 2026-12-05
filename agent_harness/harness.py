@@ -89,19 +89,26 @@ class _Run:
     error: str | None = None
 
 
+def default_model(settings: Settings) -> BaseChatModel:
+    # Bound every call by the run budget; retries are left to ModelRetryMiddleware (no nested SDK retries).
+    return init_chat_model(settings.model, timeout=settings.max_seconds, max_retries=0)
+
+
 def build_agent(settings: Settings, tools: list[BaseTool], model: BaseChatModel | None = None):
     middleware = [
         IncidentGuardMiddleware(),  # outermost tool wrapper: blocks create_incident after a rejection
         HumanInTheLoopMiddleware(
             interrupt_on={"create_incident": {"allowed_decisions": ["approve", "reject"], "when": needs_approval}}
         ),
+        # after_model hooks run in reverse order: the limit counts the call before the guard may jump back
+        MalformedResponseGuard(settings.max_malformed_retries),
         ModelCallLimitMiddleware(thread_limit=settings.max_steps, exit_behavior="end"),
         ToolCallLimitMiddleware(thread_limit=settings.max_steps * 2, exit_behavior="continue"),
         TimeLimitMiddleware(),
-        MalformedResponseGuard(settings.max_malformed_retries),
         ModelRetryMiddleware(max_retries=2, on_failure="error", initial_delay=settings.retry_initial_delay),
         ToolRetryMiddleware(
             max_retries=settings.tool_max_retries,
+            tools=["get_service_status", "search_knowledge_base"],  # read-only; never retry side effects
             retry_on=(TransientToolError,),
             on_failure="continue",
             initial_delay=settings.retry_initial_delay,
@@ -109,7 +116,7 @@ def build_agent(settings: Settings, tools: list[BaseTool], model: BaseChatModel 
         TraceMiddleware(),  # innermost: sees every model attempt and every tool attempt
     ]
     return create_agent(
-        model or init_chat_model(settings.model),
+        model or default_model(settings),
         tools,
         system_prompt=SYSTEM_PROMPT,
         middleware=middleware,
@@ -192,7 +199,7 @@ class Harness:
         if result.status == "awaiting_approval":
             run.tracer.event("approval_requested", actions=[a.model_dump() for a in result.pending_approval])
         else:
-            run.tracer.event("run_finished", status=result.status, steps=result.steps)
+            run.tracer.event("run_finished", status=result.status, steps=result.steps, error=run.error)
         return result
 
     def _result(self, run_id: str, run: _Run, status_override: Status | None = None) -> RunResult:

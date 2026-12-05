@@ -435,7 +435,7 @@ API:
 - `POST /runs` → `harness.start` → `RunResult`.
 - `POST /runs/{run_id}/approval` → `resume`; `RunNotFound` → 404, `RunStateError` → 409.
 - `GET /runs/{run_id}` → `get`; 404 when unknown.
-- The harness is built lazily inside `create_app` when not injected, with the same `OPENAI_API_KEY` check (raise `RuntimeError` with the same message).
+- The harness is built lazily inside `create_app` when not injected, with the same `OPENAI_API_KEY` check (print the same message to stderr and `raise SystemExit(2)`).
 - Run with `uvicorn --factory agent_harness.api:create_app`. Do not create the app at module level.
 
 - [ ] **Step 1: Write failing tests**

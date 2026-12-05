@@ -68,13 +68,15 @@ class KnowledgeBase:
         self.score_threshold = score_threshold
 
     def _ensure_seeded(self) -> None:
-        if self.client.collection_exists(self.collection):
+        exists = self.client.collection_exists(self.collection)
+        if exists and self.client.count(self.collection).count > 0:
             return
         texts = [f"{r['title']}. {r['content']}" for r in RUNBOOKS]
         vectors = self.embed(texts)
-        self.client.create_collection(
-            self.collection, vectors_config=VectorParams(size=len(vectors[0]), distance=Distance.COSINE)
-        )
+        if not exists:
+            self.client.create_collection(
+                self.collection, vectors_config=VectorParams(size=len(vectors[0]), distance=Distance.COSINE)
+            )
         self.client.upsert(
             self.collection,
             points=[PointStruct(id=i, vector=v, payload=r) for i, (v, r) in enumerate(zip(vectors, RUNBOOKS))],

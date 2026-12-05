@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import sys
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -30,8 +33,14 @@ def create_app(harness: Harness | None = None) -> FastAPI:
     if harness is None:
         load_dotenv()
         if not has_api_key():
-            raise RuntimeError(API_KEY_ERROR)
+            print(f"Error: {API_KEY_ERROR}", file=sys.stderr)
+            raise SystemExit(2)
         harness = Harness()
+
+    log = logging.getLogger("agent_harness")  # uvicorn configures only its own loggers
+    if not log.handlers:
+        log.addHandler(logging.StreamHandler())
+        log.setLevel(logging.INFO)
 
     app = FastAPI(title="Ops Agent Harness")
 

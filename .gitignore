@@ -6,3 +6,4 @@ traces/
 .superpowers/
 .claude/settings.local.json
 .pytest_cache/
+.DS_Store

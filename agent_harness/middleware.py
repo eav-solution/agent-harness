@@ -83,7 +83,8 @@ class MalformedResponseGuard(AgentMiddleware):
         if not isinstance(last, AIMessage):
             return None
         invalid = bool(last.invalid_tool_calls) and not last.tool_calls
-        empty = not last.content and not last.tool_calls and not last.invalid_tool_calls
+        # .text ignores reasoning/refusal blocks (OpenAI Responses API content), so those count as empty
+        empty = not last.text.strip() and not last.tool_calls and not last.invalid_tool_calls
         if not (invalid or empty):
             return {"malformed_count": 0} if state.get("malformed_count") else None
         count = state.get("malformed_count", 0) + 1
@@ -102,13 +103,15 @@ class IncidentGuardMiddleware(AgentMiddleware):
     def wrap_tool_call(self, request, handler):
         call = request.tool_call
         if call["name"] == "create_incident" and rejected_before(request.state["messages"]):
-            return ToolMessage(
-                content="Blocked: the user rejected incident creation earlier in this run. "
-                "Do not call create_incident again; summarise the situation instead.",
-                tool_call_id=call["id"],
-                name="create_incident",
-                status="error",
+            content = (
+                "Blocked: the user rejected incident creation earlier in this run. "
+                "Do not call create_incident again; summarise the situation instead."
             )
+            request.runtime.context.tracer.event(
+                "tool_call", tool=call["name"], args=call["args"], tool_call_id=call["id"],
+                attempt=1, ok=False, output=content, latency_ms=0.0, blocked=True,
+            )
+            return ToolMessage(content=content, tool_call_id=call["id"], name="create_incident", status="error")
         return handler(request)
 
 
@@ -121,11 +124,19 @@ class TraceMiddleware(AgentMiddleware):
 
     def wrap_model_call(self, request, handler):
         start = time.perf_counter()
-        response = handler(request)
+        try:
+            response = handler(request)
+        except Exception as exc:
+            request.runtime.context.tracer.event(
+                "model_call", ok=False, error=f"{type(exc).__name__}: {exc}",
+                latency_ms=round((time.perf_counter() - start) * 1000, 1),
+            )
+            raise
         messages = getattr(response, "result", [response])
         ai = next((m for m in messages if isinstance(m, AIMessage)), None)
         request.runtime.context.tracer.event(
             "model_call",
+            ok=True,
             latency_ms=round((time.perf_counter() - start) * 1000, 1),
             tool_calls=[{"name": c["name"], "args": c["args"]} for c in (ai.tool_calls if ai else [])],
             usage=getattr(ai, "usage_metadata", None),
