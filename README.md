@@ -2,6 +2,13 @@
 
 An agent harness for an operations assistant. It runs an LLM ↔ tool loop on LangChain's `create_agent` (built on LangGraph). It validates tool inputs and outputs, retries transient failures, enforces step and time limits, and asks a human before calling `create_incident`. Every run is traced to a JSONL file.
 
+| Submission | Link |
+|---|---|
+| Code | https://github.com/eav-solution/agent-harness |
+| Documentation | [`docs/REPORT.md`](https://github.com/eav-solution/agent-harness/blob/main/docs/REPORT.md) |
+| Postman collection | [`docs/postman/agent-harness.postman_collection.json`](https://github.com/eav-solution/agent-harness/blob/main/docs/postman/agent-harness.postman_collection.json) |
+| Mock dataset (HuggingFace) | https://huggingface.co/datasets/eav-solution/agent-harness-runbooks |
+
 ## Setup
 
 **Docker Compose** (API + Qdrant, API on `localhost:8000`):

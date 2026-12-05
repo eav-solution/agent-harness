@@ -6,6 +6,7 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY agent_harness ./agent_harness
 RUN pip install --no-cache-dir .
+COPY knowledge_base ./knowledge_base
 
 RUN useradd --create-home app && mkdir -p /app/traces && chown app /app/traces
 USER app

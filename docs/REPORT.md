@@ -2,10 +2,17 @@
 
 An operations assistant: it takes an objective, loops LLM ↔ tools until it can answer, and **asks a human before opening an incident**. CLI + HTTP API, every run traced to JSONL.
 
+| Submission | Link |
+|---|---|
+| Code | https://github.com/eav-solution/agent-harness |
+| Documentation | [`docs/REPORT.md`](https://github.com/eav-solution/agent-harness/blob/main/docs/REPORT.md) |
+| Postman collection | [`docs/postman/agent-harness.postman_collection.json`](https://github.com/eav-solution/agent-harness/blob/main/docs/postman/agent-harness.postman_collection.json) |
+| Mock dataset (HuggingFace) | https://huggingface.co/datasets/eav-solution/agent-harness-runbooks |
+
 | Tool | Kind |
 |---|---|
 | `get_service_status` | read-only mock (`operational` / `degraded` / `down`) |
-| `search_knowledge_base` | read-only, vector search over runbooks in Qdrant |
+| `search_knowledge_base` | read-only; mock data (34 runbooks) but a real vector search: Qdrant + OpenAI embeddings (tests use a fake embedding and in-memory Qdrant) |
 | `create_incident` | side effect (mock), **needs approval** |
 
 ## 1. Run with Docker Compose
@@ -79,7 +86,7 @@ flowchart LR
     A --> TR[(traces/*.jsonl)]
 ```
 
-Rule: **reuse the framework, write only what it lacks.** LangChain v1 `create_agent` gives the loop, checkpoints, human-in-the-loop, call limits and retries. Four small custom middlewares add the rest. ~930 lines of Python.
+Rule: **reuse the framework, write only what it lacks.** LangChain v1 `create_agent` gives the loop, checkpoints, human-in-the-loop, call limits and retries. Four small custom middlewares add the rest. ~920 lines of Python.
 
 | Concern | How |
 |---|---|
@@ -122,18 +129,18 @@ All return `RunResult`: `run_id, objective, status, final_answer, pending_approv
 | `MAX_SECONDS` | `60` | Time budget per start / resume |
 | `TOOL_TIMEOUT_SECONDS` | `5` | Per tool call |
 | `TOOL_MAX_RETRIES` | `2` | Retries for transient tool errors |
+| `QDRANT_URL` | `http://localhost:6333` | Qdrant endpoint (compose sets `http://qdrant:6333`) |
 | `QDRANT_COLLECTION` | `knowledge_base` | Qdrant collection |
 | `KNOWLEDGE_BASE_DIR` | `knowledge_base` | Folder of `*.md` documents (compose mounts `./knowledge_base`) |
+| `TRACE_DIR` | `traces` | Folder for `<run_id>.jsonl` traces (compose sets `/app/traces`, mounted to `./traces`) |
 | `API_PORT` | `8000` | Host port (compose) |
-
-Set by compose, no need to touch: `QDRANT_URL=http://qdrant:6333`, `TRACE_DIR=/app/traces`.
 
 ## 6. Limitations
 
 - Runs live in memory: a restart loses them (including pending approvals); one process only, no horizontal scaling; memory grows with every run.
 - No auth or rate limit: anyone reaching the API can start runs and approve incidents; no approver identity, approvals never expire.
 - `POST /runs` blocks until the run ends or pauses; no streaming, no cancel, no list of runs.
-- Tools are mocks; a timed-out tool thread keeps running in the background.
+- `get_service_status` and `create_incident` are in-memory mocks; `search_knowledge_base` needs a running Qdrant and an OpenAI key for embeddings. A timed-out tool thread keeps running in the background.
 - Time limit checked before each model call, so a run can overshoot by one step. One decision covers several parallel `create_incident` calls.
 - Knowledge base: short local `.md` files, one vector per file (no chunking, so long documents would be cut at 1500 chars); a change is picked up only on restart; embeddings tied to OpenAI.
 - The HuggingFace runbooks are synthetic security playbooks (phishing, ransomware, account takeover, data leak, cloud exposure), not real procedures; their content reaches the LLM as tool output, so only import datasets you have reviewed.
