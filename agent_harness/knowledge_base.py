@@ -104,7 +104,7 @@ def openai_embedder(model: str) -> Embedder:
 
 def default_knowledge_base(settings: Settings) -> KnowledgeBase:
     return KnowledgeBase(
-        QdrantClient(url=settings.qdrant_url, timeout=5),
+        QdrantClient(url=settings.qdrant_url, timeout=5, check_compatibility=False),
         openai_embedder(settings.embedding_model),
         collection=settings.qdrant_collection,
     )
