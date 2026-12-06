@@ -1,11 +1,14 @@
 FROM python:3.13-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY --from=ghcr.io/astral-sh/uv:0.11.28 /uv /bin/uv
+
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/app/.venv/bin:$PATH"
 WORKDIR /app
 
-COPY pyproject.toml ./
+# exact versions from uv.lock: the harness relies on LangChain middleware details
+COPY pyproject.toml uv.lock ./
 COPY agent_harness ./agent_harness
-RUN pip install --no-cache-dir .
+RUN uv sync --frozen --no-dev --no-cache
 COPY knowledge_base ./knowledge_base
 
 RUN useradd --create-home app && mkdir -p /app/traces && chown app /app/traces

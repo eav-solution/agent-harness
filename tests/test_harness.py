@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import AIMessage
 
-from agent_harness.harness import RunNotFound, RunStateError
+from agent_harness.harness import RunNotFound, RunStateError, build_agent
 from agent_harness.tools import MockBackend
-from tests.conftest import INC, bad_call, call, final
+from tests.conftest import INC, ScriptedModel, bad_call, call, final
 
 
 def trace(result) -> list[dict]:
@@ -158,3 +158,16 @@ def test_time_limit(make_harness):
     h = make_harness([call("get_service_status", {"service_name": "slow-service"}), final()],
                      max_seconds=0.1, tool_max_retries=0)
     assert h.start("x").status == "limit_exceeded"
+
+
+def test_time_limit_stops_model_retries(make_harness):
+    class SlowFail(ScriptedModel):
+        def _generate(self, *args, **kwargs):
+            time.sleep(0.15)
+            raise TimeoutError("model timed out")
+
+    h = make_harness([], max_seconds=0.1)
+    h.agent = build_agent(h.settings, [], SlowFail(messages=iter([])))
+    r = h.start("x")
+    assert (r.status, r.final_answer) == ("limit_exceeded", "Stopped: run time limit exceeded.")
+    assert sum(e["type"] == "model_call" for e in trace(r)) == 1  # no retry after the deadline

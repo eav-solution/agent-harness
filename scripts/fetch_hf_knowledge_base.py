@@ -22,14 +22,15 @@ def main() -> None:
     with urllib.request.urlopen(URL, timeout=30) as resp:
         docs = [json.loads(line) for line in resp.read().decode("utf-8").splitlines() if line.strip()]
 
+    docs = [d for d in docs if d["language"] == "en" and d["status"] == "current"]
+    for d in docs:  # validate everything before touching the folder
+        if not re.fullmatch(r"[a-z0-9-]{1,80}", d["doc_id"]):  # doc_id becomes a file name
+            raise ValueError(f"unexpected doc_id: {d['doc_id']!r}")
+
     for old in OUT.glob("hf-*.md"):
         old.unlink()
     written = 0
     for d in docs:
-        if d["language"] != "en" or d["status"] != "current":
-            continue
-        if not re.fullmatch(r"[a-z0-9-]{1,80}", d["doc_id"]):  # doc_id becomes a file name
-            raise ValueError(f"unexpected doc_id: {d['doc_id']!r}")
         text = (
             f"# {d['title']}\n\n{d['body'].strip()}\n\n"
             f"Owner: {d['owner_role']}. Incident type: {d['incident_type']}. Version {d['version']}.\n"

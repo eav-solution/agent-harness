@@ -28,7 +28,9 @@ from agent_harness.knowledge_base import KnowledgeBase, default_knowledge_base
 from agent_harness.middleware import (
     IncidentGuardMiddleware,
     MalformedResponseGuard,
+    TIME_LIMIT_MESSAGE,
     RunContext,
+    RunDeadlineExceeded,
     TimeLimitMiddleware,
     TraceMiddleware,
     needs_approval,
@@ -86,10 +88,11 @@ class _Run:
     tracer: Tracer
     lock: threading.Lock = field(default_factory=threading.Lock)
     error: str | None = None
+    timed_out: bool = False
 
 
 def build_agent(settings: Settings, tools, model: BaseChatModel | None = None):
-    # Every call is bounded by the run budget; retries belong to ModelRetryMiddleware, not the SDK.
+    # Retries belong to ModelRetryMiddleware, not the SDK. TimeLimitMiddleware lowers the timeout per attempt.
     model = model or init_chat_model(settings.model, timeout=settings.max_seconds, max_retries=0)
     middleware = [
         IncidentGuardMiddleware(),  # outermost tool wrapper: blocks create_incident after a rejection
@@ -100,8 +103,9 @@ def build_agent(settings: Settings, tools, model: BaseChatModel | None = None):
         MalformedResponseGuard(settings.max_malformed_retries),
         ModelCallLimitMiddleware(thread_limit=settings.max_steps, exit_behavior="end"),
         ToolCallLimitMiddleware(thread_limit=settings.max_steps * 2, exit_behavior="continue"),
-        TimeLimitMiddleware(),
-        ModelRetryMiddleware(max_retries=2, on_failure="error", initial_delay=settings.retry_initial_delay),
+        ModelRetryMiddleware(max_retries=2, on_failure="error", initial_delay=settings.retry_initial_delay,
+                             retry_on=lambda exc: not isinstance(exc, RunDeadlineExceeded)),
+        TimeLimitMiddleware(),  # inside the retry: caps each attempt at the time left in the run budget
         ToolRetryMiddleware(
             max_retries=settings.tool_max_retries,
             tools=["get_service_status", "search_knowledge_base"],  # read-only; never retry a side effect
@@ -169,6 +173,8 @@ class Harness:
         context = RunContext(run_id, time.monotonic() + self.settings.max_seconds, run.tracer)
         try:
             self.agent.invoke(payload, _config(run_id), context=context)
+        except RunDeadlineExceeded:
+            run.timed_out = True
         except Exception as exc:  # e.g. the model API is still down after retries: the run fails, not the harness
             run.error = f"{type(exc).__name__}: {exc}"
         result = self._result(run_id, run)
@@ -189,6 +195,8 @@ class Harness:
             status: Status = "running"
         elif run.error:
             status = "failed"
+        elif run.timed_out:
+            status = "limit_exceeded"
         elif pending:
             status = "awaiting_approval"
         elif values.get("harness_status"):  # set by TimeLimitMiddleware / MalformedResponseGuard
@@ -203,6 +211,8 @@ class Harness:
             answer = None
         elif status == "failed":
             answer = f"Run failed: {run.error or 'the model kept returning malformed responses.'}"
+        elif run.timed_out:
+            answer = TIME_LIMIT_MESSAGE
         else:
             answer = last_ai.text if last_ai is not None else None
 

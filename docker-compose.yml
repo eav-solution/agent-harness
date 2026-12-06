@@ -1,6 +1,6 @@
 services:
   qdrant:
-    image: qdrant/qdrant
+    image: qdrant/qdrant:v1.20.3
     volumes:
       - qdrant_data:/qdrant/storage
 
@@ -11,7 +11,7 @@ services:
       QDRANT_URL: http://qdrant:6333
       TRACE_DIR: /app/traces
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"   # the API has no auth: keep it on this machine
     volumes:
       - ./traces:/app/traces
       - ./knowledge_base:/app/knowledge_base:ro   # edit files, then `docker compose restart agent-harness` to re-index

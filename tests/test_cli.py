@@ -23,6 +23,15 @@ def test_cli_reject_flow(make_harness):
     assert h.backend.incidents == []
 
 
+def test_cli_no_terminal_rejects(make_harness):
+    def eof(prompt=""):
+        raise EOFError
+
+    h = make_harness([call("create_incident", INC), final("not created")])
+    assert main(["open an incident"], harness=h, input_fn=eof) == 0
+    assert h.backend.incidents == []
+
+
 def test_cli_empty_objective(make_harness, capsys):
     assert main(["   "], harness=make_harness([final()])) == 1
     assert "objective" in capsys.readouterr().err

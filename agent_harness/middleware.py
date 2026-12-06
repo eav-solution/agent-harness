@@ -54,6 +54,13 @@ def needs_approval(request) -> bool:
     return not rejected_before(request.state["messages"])
 
 
+TIME_LIMIT_MESSAGE = "Stopped: run time limit exceeded."
+
+
+class RunDeadlineExceeded(Exception):
+    """The run's time budget ran out between model attempts. Never retried."""
+
+
 class TimeLimitMiddleware(AgentMiddleware):
     @hook_config(can_jump_to=["end"])
     def before_model(self, state, runtime):
@@ -61,7 +68,16 @@ class TimeLimitMiddleware(AgentMiddleware):
             return None
         runtime.context.tracer.event("limit_hit", limit="time")
         return {"harness_status": "limit_exceeded", "jump_to": "end",
-                "messages": [AIMessage(content="Stopped: run time limit exceeded.")]}
+                "messages": [AIMessage(content=TIME_LIMIT_MESSAGE)]}
+
+    def wrap_model_call(self, request, handler):
+        """Sits inside ModelRetryMiddleware: each attempt gets only the time left, and no attempt
+        starts after the deadline."""
+        remaining = request.runtime.context.deadline - time.monotonic()
+        if remaining <= 0:
+            request.runtime.context.tracer.event("limit_hit", limit="time")
+            raise RunDeadlineExceeded(TIME_LIMIT_MESSAGE)
+        return handler(request.override(model_settings={**request.model_settings, "timeout": remaining}))
 
 
 class MalformedResponseGuard(AgentMiddleware):

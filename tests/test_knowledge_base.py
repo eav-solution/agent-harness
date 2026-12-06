@@ -56,6 +56,19 @@ def test_reindexes_when_files_change(tmp_path):
     assert client.count("knowledge_base").count == 1
 
 
+def test_reindexes_when_embedding_model_changes(tmp_path):
+    client, calls = QdrantClient(":memory:"), []
+    (tmp_path / "a.md").write_text("# Disk full\nFree space on /var before restarting the service.")
+
+    def embed(texts):
+        calls.append(len(texts))
+        return fake_embed(texts)
+
+    for model in ["small", "small", "large"]:  # the second start changes nothing: no re-index
+        KnowledgeBase(client, embed, knowledge_base_dir=str(tmp_path), embedding_model=model).warm_up()
+    assert calls == [1, 1]
+
+
 def test_concurrent_first_searches_index_once():
     def slow_embed(texts):
         time.sleep(0.2)  # a timed-out first search may still be indexing when its retry starts

@@ -37,8 +37,11 @@ def main(argv: list[str] | None = None, harness: Harness | None = None,
         for action in result.pending_approval:
             print(f"{action.tool}: [{action.args.get('severity')}] {action.args.get('title')}\n"
                   f"  {action.args.get('description')}")
-        approved = input_fn("Approve? [y/N] ").strip().lower() in ("y", "yes")
-        comment = None if approved else (input_fn("Reason (optional): ").strip() or None)
+        try:
+            approved = input_fn("Approve? [y/N] ").strip().lower() in ("y", "yes")
+            comment = None if approved else (input_fn("Reason (optional): ").strip() or None)
+        except EOFError:  # no terminal to ask: never approve by default
+            approved, comment = False, "No interactive input available to approve."
         result = harness.resume(result.run_id, approved=approved, comment=comment)
 
     print(f"\n{result.final_answer or ''}\n")
