@@ -5,7 +5,7 @@ An agent harness for an operations assistant. It runs an LLM ↔ tool loop on La
 | Submission | Link |
 |---|---|
 | Code | https://github.com/eav-solution/agent-harness |
-| Documentation (slides) | [`agent-harness-report.pptx`](https://github.com/eav-solution/agent-harness/blob/main/agent-harness-report.pptx) |
+| Documentation (slides) | https://canva.link/u94v7cqzm5g2ne3 (source: [`agent-harness-report.pptx`](https://github.com/eav-solution/agent-harness/blob/main/agent-harness-report.pptx)) |
 | Postman collection | [`postman/agent-harness.postman_collection.json`](https://github.com/eav-solution/agent-harness/blob/main/postman/agent-harness.postman_collection.json) |
 | Mock dataset (HuggingFace) | https://huggingface.co/datasets/eav-solution/agent-harness-runbooks |
 
