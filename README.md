@@ -74,19 +74,21 @@ pytest
 
 The tests use a scripted fake LLM and in-memory Qdrant, so they need no API key, Docker or network. `tests/test_live.py` calls the real LLM and is skipped unless `OPENAI_API_KEY` is set.
 
-## Where each requirement lives
+## Code tour (for reviewers)
 
-| Requirement | Where |
-|---|---|
-| Objective via CLI / API | `cli.py`, `api.py` → `Harness.start / resume / get` (`harness.py`) |
-| LLM ↔ tool loop | `create_agent` in `harness.build_agent` |
-| Tool input/output validation | Pydantic `args_schema` + `guarded()` output check (`tools.py`) |
-| State + history | LangGraph checkpointer (per-run thread) + `RunResult.history` |
-| Tool errors, timeouts, retries | `guarded()` timeout, `ToolRetryMiddleware` (transient errors only), `ModelRetryMiddleware` |
-| Malformed LLM responses | `MalformedResponseGuard` (`middleware.py`) |
-| Step / time limits | `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware`, `TimeLimitMiddleware` |
-| Approval before `create_incident` | `HumanInTheLoopMiddleware` + `IncidentGuardMiddleware` (no re-ask after a reject) |
-| Logs / traces | `TraceMiddleware` + `Tracer` → `traces/<run_id>.jsonl` and console |
+About 770 lines in `agent_harness/`. Read these, in this order:
+
+| Requirement | Code | Test |
+|---|---|---|
+| Agent loop + safety middleware, in order | [`build_agent`](agent_harness/harness.py#L91) | `tests/test_harness.py` |
+| State, history, final status | [`Harness.start / resume`](agent_harness/harness.py#L133), [`_result`](agent_harness/harness.py#L181) | `test_success_*`, `test_resume_errors` |
+| Tool input / output validation | [schemas](agent_harness/tools.py#L29), [`guarded`](agent_harness/tools.py#L111) | `tests/test_tools.py` |
+| Tool errors, timeouts, retries | [`guarded`](agent_harness/tools.py#L111) + `ToolRetryMiddleware` in `build_agent` | `test_transient_*`, `test_timeout_*`, `test_permanent_*` |
+| Malformed LLM replies | [`MalformedResponseGuard`](agent_harness/middleware.py#L67) | `test_malformed_*` |
+| Step / time limits | `ModelCallLimitMiddleware`, [`TimeLimitMiddleware`](agent_harness/middleware.py#L57) | `test_step_limit`, `test_time_limit` |
+| Approval before `create_incident` | HITL in `build_agent`, [`needs_approval`](agent_harness/middleware.py#L44), [`IncidentGuardMiddleware`](agent_harness/middleware.py#L97) | `test_incident_*`, `test_approve_*`, `test_reject_*` |
+| Logs / traces | [`TraceMiddleware`](agent_harness/middleware.py#L115), [`Tracer`](agent_harness/tracing.py) | `test_success_*` |
+| Objective via API / CLI | [`api.py`](agent_harness/api.py), [`cli.py`](agent_harness/cli.py) | `tests/test_api.py`, `tests/test_cli.py` |
 
 ## Knowledge base
 

@@ -1,4 +1,4 @@
-"""Harness core: builds the agent and runs objectives (start / resume / get)."""
+"""Harness core: build the agent, then start / resume / get runs."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from langchain.agents.middleware import (
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
-from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from pydantic import BaseModel
@@ -89,12 +88,9 @@ class _Run:
     error: str | None = None
 
 
-def default_model(settings: Settings) -> BaseChatModel:
-    # Bound every call by the run budget; retries are left to ModelRetryMiddleware (no nested SDK retries).
-    return init_chat_model(settings.model, timeout=settings.max_seconds, max_retries=0)
-
-
-def build_agent(settings: Settings, tools: list[BaseTool], model: BaseChatModel | None = None):
+def build_agent(settings: Settings, tools, model: BaseChatModel | None = None):
+    # Every call is bounded by the run budget; retries belong to ModelRetryMiddleware, not the SDK.
+    model = model or init_chat_model(settings.model, timeout=settings.max_seconds, max_retries=0)
     middleware = [
         IncidentGuardMiddleware(),  # outermost tool wrapper: blocks create_incident after a rejection
         HumanInTheLoopMiddleware(
@@ -108,96 +104,72 @@ def build_agent(settings: Settings, tools: list[BaseTool], model: BaseChatModel 
         ModelRetryMiddleware(max_retries=2, on_failure="error", initial_delay=settings.retry_initial_delay),
         ToolRetryMiddleware(
             max_retries=settings.tool_max_retries,
-            tools=["get_service_status", "search_knowledge_base"],  # read-only; never retry side effects
+            tools=["get_service_status", "search_knowledge_base"],  # read-only; never retry a side effect
             retry_on=(TransientToolError,),
             on_failure="continue",
             initial_delay=settings.retry_initial_delay,
         ),
         TraceMiddleware(),  # innermost: sees every model attempt and every tool attempt
     ]
-    return create_agent(
-        model or default_model(settings),
-        tools,
-        system_prompt=SYSTEM_PROMPT,
-        middleware=middleware,
-        context_schema=RunContext,
-        checkpointer=InMemorySaver(),  # ponytail: in-memory; swap for SqliteSaver to survive restarts
-    )
+    return create_agent(model, tools, system_prompt=SYSTEM_PROMPT, middleware=middleware,
+                        context_schema=RunContext,
+                        checkpointer=InMemorySaver())  # ponytail: in-memory; PostgresSaver to survive restarts
 
 
 class Harness:
-    def __init__(
-        self,
-        settings: Settings | None = None,
-        model: BaseChatModel | None = None,
-        kb: KnowledgeBase | None = None,
-        backend: MockBackend | None = None,
-    ):
+    def __init__(self, settings: Settings | None = None, model: BaseChatModel | None = None,
+                 kb: KnowledgeBase | None = None, backend: MockBackend | None = None):
         self.settings = settings or load_settings()
         self.backend = backend or MockBackend()
         self.kb = kb or default_knowledge_base(self.settings)
-        self.agent = build_agent(self.settings, build_tools(self.settings, self.backend, self.kb), model)
+        tools = build_tools(self.settings.tool_timeout_seconds, self.backend, self.kb)
+        self.agent = build_agent(self.settings, tools, model)
         self._runs: dict[str, _Run] = {}
 
-    # --- public API ---------------------------------------------------------
-
     def warm_up(self) -> None:
-        """Seed the knowledge base in the background (CLI/API startup)."""
-        threading.Thread(target=self.kb.warm_up, daemon=True, name="kb-warm-up").start()
+        """Index the knowledge base in the background (CLI/API startup)."""
+        threading.Thread(target=self.kb.warm_up, daemon=True).start()
 
     def start(self, objective: str) -> RunResult:
-        objective = objective.strip()
-        if not objective:
+        if not objective.strip():
             raise ValueError("objective must not be empty")
         run_id = uuid.uuid4().hex
-        run = _Run(objective, Tracer(run_id, self.settings.trace_dir))
-        self._runs[run_id] = run
-        run.tracer.event("run_started", objective=objective, model=self.settings.model)
+        run = self._runs[run_id] = _Run(objective.strip(), Tracer(run_id, self.settings.trace_dir))
+        run.tracer.event("run_started", objective=run.objective, model=self.settings.model)
         with run.lock:
-            return self._invoke(run_id, run, {"messages": [{"role": "user", "content": objective}]})
+            return self._invoke(run_id, run, {"messages": [{"role": "user", "content": run.objective}]})
 
     def resume(self, run_id: str, approved: bool, comment: str | None = None) -> RunResult:
         run = self._get_run(run_id)
         if not run.lock.acquire(blocking=False):
             raise RunStateError(f"run {run_id} is busy")
         try:
-            snapshot = self.agent.get_state(self._config(run_id))
-            if not snapshot.interrupts:
+            interrupts = self.agent.get_state(_config(run_id)).interrupts
+            if not interrupts:
                 raise RunStateError(f"run {run_id} is not awaiting approval")
-            actions = snapshot.interrupts[0].value["action_requests"]
-            decision = (
-                {"type": "approve"}
-                if approved
-                else {"type": "reject", "message": comment or "User declined to create this incident."}
-            )
+            actions = interrupts[0].value["action_requests"]
+            decision = {"type": "approve"} if approved else {
+                "type": "reject", "message": comment or "User declined to create this incident."}
             run.tracer.event("approval_decision", approved=approved, comment=comment, actions=len(actions))
+            # ponytail: one decision covers every pending call; per-call decisions if the UI needs them
             return self._invoke(run_id, run, Command(resume={"decisions": [decision] * len(actions)}))
         finally:
             run.lock.release()
 
     def get(self, run_id: str) -> RunResult:
         run = self._get_run(run_id)
-        if run.lock.locked():
-            return self._result(run_id, run, status_override="running")
-        return self._result(run_id, run)
-
-    # --- internals ----------------------------------------------------------
+        return self._result(run_id, run, running=run.lock.locked())
 
     def _get_run(self, run_id: str) -> _Run:
-        try:
-            return self._runs[run_id]
-        except KeyError:
-            raise RunNotFound(run_id) from None
-
-    @staticmethod
-    def _config(run_id: str) -> dict:
-        return {"configurable": {"thread_id": run_id}}
+        if run_id not in self._runs:
+            raise RunNotFound(run_id)
+        return self._runs[run_id]
 
     def _invoke(self, run_id: str, run: _Run, payload: Any) -> RunResult:
         context = RunContext(run_id, time.monotonic() + self.settings.max_seconds, run.tracer)
         try:
-            self.agent.invoke(payload, self._config(run_id), context=context)
-        except Exception as exc:  # model API down after retries, bugs, etc. -> the run fails, the harness doesn't
+            self.agent.invoke(payload, _config(run_id), context=context)
+        except Exception as exc:  # e.g. the model API is still down after retries: the run fails, not the harness
             run.error = f"{type(exc).__name__}: {exc}"
         result = self._result(run_id, run)
         if result.status == "awaiting_approval":
@@ -206,51 +178,41 @@ class Harness:
             run.tracer.event("run_finished", status=result.status, steps=result.steps, error=run.error)
         return result
 
-    def _result(self, run_id: str, run: _Run, status_override: Status | None = None) -> RunResult:
-        snapshot = self.agent.get_state(self._config(run_id))
+    def _result(self, run_id: str, run: _Run, running: bool = False) -> RunResult:
+        snapshot = self.agent.get_state(_config(run_id))
         values = snapshot.values or {}
-        messages = values.get("messages", [])
-        last_ai = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
-        pending = (
-            [PendingAction(tool=a["name"], args=a["args"]) for a in snapshot.interrupts[0].value["action_requests"]]
-            if snapshot.interrupts
-            else []
-        )
+        last_ai = next((m for m in reversed(values.get("messages", [])) if isinstance(m, AIMessage)), None)
+        pending = [PendingAction(tool=a["name"], args=a["args"])
+                   for i in snapshot.interrupts[:1] for a in i.value["action_requests"]]
 
-        if run.error:
-            status: Status = "failed"
+        if running:
+            status: Status = "running"
+        elif run.error:
+            status = "failed"
         elif pending:
             status = "awaiting_approval"
-        elif values.get("harness_status"):
+        elif values.get("harness_status"):  # set by TimeLimitMiddleware / MalformedResponseGuard
             status = values["harness_status"]
         # ponytail: relies on ModelCallLimitMiddleware's message text; own step counter if it changes
         elif last_ai is not None and last_ai.text.startswith("Model call limits exceeded"):
             status = "limit_exceeded"
         else:
             status = "completed"
-        status = status_override or status
 
         if status == "awaiting_approval":
             answer = None
-        elif run.error:
-            answer = f"Run failed: {run.error}"
         elif status == "failed":
-            answer = "Run failed: the model kept returning malformed responses."
+            answer = f"Run failed: {run.error or 'the model kept returning malformed responses.'}"
         else:
             answer = last_ai.text if last_ai is not None else None
 
-        history = [
-            ToolCallRecord(**{k: e.get(k) for k in ToolCallRecord.model_fields})
-            for e in run.tracer.events
-            if e["type"] == "tool_call"
-        ]
         return RunResult(
-            run_id=run_id,
-            objective=run.objective,
-            status=status,
-            final_answer=answer,
-            pending_approval=pending,
-            history=history,
-            steps=values.get("thread_model_call_count", 0),
-            trace_path=str(run.tracer.path),
+            run_id=run_id, objective=run.objective, status=status, final_answer=answer, pending_approval=pending,
+            history=[ToolCallRecord(**{k: e.get(k) for k in ToolCallRecord.model_fields})
+                     for e in run.tracer.events if e["type"] == "tool_call"],
+            steps=values.get("thread_model_call_count", 0), trace_path=str(run.tracer.path),
         )
+
+
+def _config(run_id: str) -> dict:
+    return {"configurable": {"thread_id": run_id}}  # one LangGraph thread per run

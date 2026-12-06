@@ -1,7 +1,5 @@
 from agent_harness.cli import main
-from tests.conftest import call, final
-
-INC = {"title": "payment-api degraded", "description": "p99 latency above 2s for 10 minutes", "severity": "high"}
+from tests.conftest import INC, call, final
 
 
 def answers(*values):

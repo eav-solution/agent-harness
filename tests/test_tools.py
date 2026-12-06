@@ -1,71 +1,60 @@
-from dataclasses import replace
+"""Tool input/output validation and the mock behaviours, without the agent loop."""
 
 import pytest
 from pydantic import ValidationError
 
 from agent_harness.tools import MockBackend, ToolTimeoutError, TransientToolError, build_tools
+from tests.conftest import INC
 
 
-def tools_by_name(settings, backend):
-    return {t.name: t for t in build_tools(settings, backend)}
+def tools(backend=None, timeout=0.2):
+    return {t.name: t for t in build_tools(timeout, backend or MockBackend(slow_seconds=0.5))}
 
 
-def test_status_ok(settings):
-    tools = tools_by_name(settings, MockBackend())
-    out = tools["get_service_status"].invoke({"service_name": "payment-api"})
-    assert out["service_name"] == "payment-api"
-    assert out["status"] == "degraded"
-    assert "checked_at" in out
+def status(service_name, **kw):
+    return tools(**kw)["get_service_status"].invoke({"service_name": service_name})
 
 
-def test_unknown_service_returns_error_text(settings):
-    tools = tools_by_name(settings, MockBackend())
-    out = tools["get_service_status"].invoke({"service_name": "nope"})
-    assert isinstance(out, str) and "unknown service" in out
+def test_status_ok():
+    out = status("payment-api")
+    assert (out["service_name"], out["status"]) == ("payment-api", "degraded") and "checked_at" in out
 
 
-def test_bad_service_name_rejected_by_schema(settings):
-    tools = tools_by_name(settings, MockBackend())
+def test_invalid_input_rejected_by_schema():
     with pytest.raises(ValidationError):
-        tools["get_service_status"].invoke({"service_name": "Bad Name!"})
+        status("Bad Name!")
+    backend = MockBackend()
+    with pytest.raises(ValidationError):
+        tools(backend)["create_incident"].invoke({**INC, "severity": "urgent"})
+    assert backend.incidents == []
 
 
-def test_flaky_fails_then_succeeds(settings):
-    tools = tools_by_name(settings, MockBackend())
-    with pytest.raises(TransientToolError):
-        tools["get_service_status"].invoke({"service_name": "flaky-service"})
-    out = tools["get_service_status"].invoke({"service_name": "flaky-service"})
-    assert out["status"] == "operational"
-
-
-def test_slow_service_times_out(settings):
-    tools = tools_by_name(replace(settings, tool_timeout_seconds=0.1), MockBackend(slow_seconds=0.3))
-    with pytest.raises(ToolTimeoutError):
-        tools["get_service_status"].invoke({"service_name": "slow-service"})
-
-
-def test_corrupt_output_rejected(settings):
-    tools = tools_by_name(settings, MockBackend())
-    out = tools["get_service_status"].invoke({"service_name": "corrupt-service"})
+def test_invalid_output_rejected():
+    out = status("corrupt-service")  # status "on-fire" is not in the output schema
     assert isinstance(out, str) and "invalid tool output" in out
 
 
-def test_create_incident_valid(settings):
-    backend = MockBackend()
-    tools = tools_by_name(settings, backend)
-    out = tools["create_incident"].invoke(
-        {"title": "payment-api degraded", "description": "p99 latency above 2s", "severity": "high"}
-    )
-    assert out["incident_id"] == "INC-0001"
-    assert out["status"] == "created"
-    assert len(backend.incidents) == 1
+def test_unknown_service_is_an_error_for_the_llm():
+    out = status("nope")
+    assert isinstance(out, str) and "unknown service" in out
 
 
-def test_create_incident_bad_severity(settings):
+def test_flaky_fails_then_succeeds():
+    t = tools()["get_service_status"]
+    with pytest.raises(TransientToolError):
+        t.invoke({"service_name": "flaky-service"})
+    assert t.invoke({"service_name": "flaky-service"})["status"] == "operational"
+
+
+def test_slow_calls_time_out_without_starving_other_tools():
+    t = tools(timeout=0.05)["get_service_status"]
+    for _ in range(10):
+        with pytest.raises(ToolTimeoutError):
+            t.invoke({"service_name": "slow-service"})
+    assert t.invoke({"service_name": "auth-service"})["status"] == "operational"
+
+
+def test_create_incident():
     backend = MockBackend()
-    tools = tools_by_name(settings, backend)
-    with pytest.raises(ValidationError):
-        tools["create_incident"].invoke(
-            {"title": "payment-api degraded", "description": "p99 latency above 2s", "severity": "urgent"}
-        )
-    assert backend.incidents == []
+    out = tools(backend)["create_incident"].invoke(INC)
+    assert (out["incident_id"], out["status"], len(backend.incidents)) == ("INC-0001", "created", 1)

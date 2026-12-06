@@ -20,7 +20,7 @@ flowchart LR
     A --> TR[(traces/*.jsonl)]
 ```
 
-Reuse the framework, write only what it lacks: LangChain v1 `create_agent` gives the loop, checkpoints, human-in-the-loop, call limits and retries; four small custom middlewares add the rest (~920 lines of Python).
+Reuse the framework, write only what it lacks: LangChain v1 `create_agent` gives the loop, checkpoints, human-in-the-loop, call limits and retries; four small custom middlewares add the rest (~770 lines of Python).
 
 | Concern | How |
 |---|---|
@@ -58,7 +58,7 @@ Postman: 16 requests in 4 folders (approve, reject, tool failures, 4xx). Run fol
 
 ```bash
 docker compose up -d --build     # API on localhost:8000
-pytest                           # 60 tests, no key / network needed
+pytest                           # 46 tests, no key / network needed
 npx newman run docs/postman/agent-harness.postman_collection.json --timeout-request 120000
 ```
 

@@ -15,10 +15,12 @@ def test_live_status_question(tmp_path):
 
     from agent_harness.config import load_settings
     from agent_harness.harness import Harness
-    from agent_harness.knowledge_base import KnowledgeBase, openai_embedder
+    from langchain_openai import OpenAIEmbeddings
+
+    from agent_harness.knowledge_base import KnowledgeBase
 
     settings = replace(load_settings(), trace_dir=str(tmp_path))
-    kb = KnowledgeBase(QdrantClient(":memory:"), openai_embedder(settings.embedding_model))
+    kb = KnowledgeBase(QdrantClient(":memory:"), OpenAIEmbeddings(model=settings.embedding_model).embed_documents)
     r = Harness(settings=settings, kb=kb).start("What is the current status of auth-service?")
     assert r.status == "completed"
     assert "get_service_status" in [h.tool for h in r.history]

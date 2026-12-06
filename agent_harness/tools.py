@@ -1,9 +1,8 @@
-"""Mock operations tools with validated inputs/outputs, timeouts and typed errors.
+"""The three mock tools: Pydantic-validated input and output, a timeout, typed errors.
 
-Error policy:
-- TransientToolError (incl. ToolTimeoutError) -> retried by ToolRetryMiddleware.
-- ToolException -> not retried; returned to the LLM as an error ToolMessage.
-- Pydantic ValidationError on input -> the tool body never runs; error goes to the LLM.
+- Invalid input: rejected by `args_schema`, the tool body never runs, the error goes to the LLM.
+- TransientToolError (incl. ToolTimeoutError): retried by ToolRetryMiddleware (read-only tools only).
+- ToolException: not retried, returned to the LLM as an error message.
 """
 
 from __future__ import annotations
@@ -11,15 +10,10 @@ from __future__ import annotations
 import threading
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Callable, Literal
+from typing import Any, Callable, Literal
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import BaseModel, Field, ValidationError
-
-from agent_harness.config import Settings
-
-if TYPE_CHECKING:
-    from agent_harness.knowledge_base import KnowledgeBase
 
 
 class TransientToolError(Exception):
@@ -27,8 +21,10 @@ class TransientToolError(Exception):
 
 
 class ToolTimeoutError(TransientToolError):
-    """The tool did not finish within the configured timeout."""
+    pass
 
+
+# --- schemas -----------------------------------------------------------------
 
 class ServiceStatusInput(BaseModel):
     service_name: str = Field(pattern=r"^[a-z0-9-]{1,50}$", description="Service name, e.g. payment-api")
@@ -54,15 +50,34 @@ class IncidentOutput(BaseModel):
     severity: str
 
 
-SERVICES: dict[str, tuple[str, str]] = {
+class SearchInput(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
+
+
+class SearchHit(BaseModel):
+    title: str
+    snippet: str
+    score: float
+
+
+class SearchOutput(BaseModel):
+    results: list[SearchHit]
+
+
+# --- mock backend ------------------------------------------------------------
+
+SERVICES = {
     "payment-api": ("degraded", "p99 latency 2.4s (SLO 500ms); error rate 3%"),
     "auth-service": ("operational", "all checks passing"),
     "search-service": ("down", "health check failing on all 3 replicas"),
+    "flaky-service": ("operational", "recovered"),  # fails every odd call: shows a retry
+    "slow-service": ("operational", "slow"),  # sleeps past the timeout
+    "corrupt-service": ("operational", ""),  # returns output that fails validation
 }
 
 
 class MockBackend:
-    """Holds all mutable mock state so tests can create a fresh one."""
+    """All mutable mock state, so each test can start from a fresh one."""
 
     def __init__(self, slow_seconds: float = 10.0):
         self.slow_seconds = slow_seconds
@@ -70,111 +85,75 @@ class MockBackend:
         self._flaky_calls = 0
 
     def get_service_status(self, service_name: str) -> dict:
-        now = datetime.now(timezone.utc)
+        if service_name not in SERVICES:
+            raise ToolException(f"unknown service '{service_name}'. Known: {', '.join(SERVICES)}")
         if service_name == "flaky-service":
             self._flaky_calls += 1
-            if self._flaky_calls % 2 == 1:  # every odd call fails, so one retry always succeeds
+            if self._flaky_calls % 2:
                 raise TransientToolError("flaky-service: connection reset")
-            return {"service_name": service_name, "status": "operational", "details": "recovered", "checked_at": now}
         if service_name == "slow-service":
             time.sleep(self.slow_seconds)
-            return {"service_name": service_name, "status": "operational", "details": "slow", "checked_at": now}
         if service_name == "corrupt-service":
             return {"service_name": service_name, "status": "on-fire"}
-        if service_name not in SERVICES:
-            known = ", ".join([*SERVICES, "flaky-service", "slow-service", "corrupt-service"])
-            raise ToolException(f"unknown service '{service_name}'. Known: {known}")
         status, details = SERVICES[service_name]
-        return {"service_name": service_name, "status": status, "details": details, "checked_at": now}
+        return {"service_name": service_name, "status": status, "details": details,
+                "checked_at": datetime.now(timezone.utc)}
 
     def create_incident(self, title: str, description: str, severity: str) -> IncidentOutput:
-        incident = IncidentOutput(
-            incident_id=f"INC-{len(self.incidents) + 1:04d}", status="created", title=title, severity=severity
-        )
+        incident = IncidentOutput(incident_id=f"INC-{len(self.incidents) + 1:04d}", status="created",
+                                  title=title, severity=severity)
         self.incidents.append(incident)
         return incident
 
 
-def _call_with_timeout(fn: Callable[..., Any], kwargs: dict, timeout: float) -> Any:
-    """Run fn in its own daemon thread so a hung call can never starve other tools."""
-    box: dict[str, Any] = {}
+# --- guard: timeout + output validation --------------------------------------
 
-    def target() -> None:
-        try:
-            box["value"] = fn(**kwargs)
-        except BaseException as exc:  # re-raised in the caller's thread
-            box["error"] = exc
-
-    worker = threading.Thread(target=target, daemon=True, name="tool")
-    worker.start()
-    worker.join(timeout)
-    if worker.is_alive():
-        # ponytail: the thread keeps running after a timeout; fine for mocks,
-        # real tools should use cancellable I/O (async + asyncio.wait_for).
-        raise ToolTimeoutError(f"timed out after {timeout}s")
-    if "error" in box:
-        raise box["error"]
-    return box["value"]
-
-
-def guarded(fn: Callable[..., Any], output_model: type[BaseModel], timeout: float) -> Callable[..., dict]:
-    """Run fn with a timeout and validate its output against output_model."""
+def guarded(fn: Callable[..., Any], output_model: type[BaseModel], timeout: float,
+            side_effect: bool = False) -> Callable[..., dict]:
+    """Run fn in its own thread with a timeout, then validate its output against output_model."""
 
     def run(**kwargs: Any) -> dict:
-        raw = _call_with_timeout(fn, kwargs, timeout)
+        box: dict[str, Any] = {}
+
+        def target() -> None:
+            try:
+                box["value"] = fn(**kwargs)
+            except BaseException as exc:  # re-raised in the caller's thread
+                box["error"] = exc
+
+        worker = threading.Thread(target=target, daemon=True)
+        worker.start()
+        worker.join(timeout)
+        if worker.is_alive():
+            # ponytail: the thread keeps running after a timeout; fine for mocks, real tools need cancellable I/O
+            if side_effect:  # the action may still complete: never retry it
+                raise ToolException(f"timed out after {timeout}s; outcome unknown - the action may still "
+                                    "complete. Do not retry; tell the user to verify.")
+            raise ToolTimeoutError(f"timed out after {timeout}s")
+        if "error" in box:
+            raise box["error"]
         try:
-            return output_model.model_validate(raw).model_dump(mode="json")
+            return output_model.model_validate(box["value"]).model_dump(mode="json")
         except ValidationError as exc:
             raise ToolException(f"invalid tool output: {exc.errors(include_url=False)}") from None
 
     return run
 
 
-def _no_timeout_retry(fn: Callable[..., dict]) -> Callable[..., dict]:
-    """For side-effecting tools: a timeout means the outcome is unknown, so never retry it."""
+def build_tools(timeout: float, backend: MockBackend, kb=None) -> list[BaseTool]:
+    def tool(name, fn, input_model, output_model, description, side_effect=False) -> BaseTool:
+        return StructuredTool.from_function(guarded(fn, output_model, timeout, side_effect), name=name,
+                                            description=description, args_schema=input_model,
+                                            handle_tool_error=True)
 
-    def run(**kwargs: Any) -> dict:
-        try:
-            return fn(**kwargs)
-        except ToolTimeoutError as exc:
-            raise ToolException(
-                f"{exc}; outcome unknown - the action may still complete. Do not retry; tell the user to verify."
-            ) from None
-
-    return run
-
-
-def build_tools(settings: Settings, backend: MockBackend, kb: KnowledgeBase | None = None) -> list[BaseTool]:
-    timeout = settings.tool_timeout_seconds
-    tools: list[BaseTool] = [
-        StructuredTool.from_function(
-            guarded(backend.get_service_status, ServiceStatusOutput, timeout),
-            name="get_service_status",
-            description="Get the current health status (operational/degraded/down) of a service.",
-            args_schema=ServiceStatusInput,
-            handle_tool_error=True,
-        ),
-        StructuredTool.from_function(
-            _no_timeout_retry(guarded(backend.create_incident, IncidentOutput, timeout)),
-            name="create_incident",
-            description=(
-                "Open an incident in the incident management system. Requires human approval. "
-                "Only use when there is evidence of a real service problem."
-            ),
-            args_schema=IncidentInput,
-            handle_tool_error=True,
-        ),
+    tools = [
+        tool("get_service_status", backend.get_service_status, ServiceStatusInput, ServiceStatusOutput,
+             "Get the current health status (operational/degraded/down) of a service."),
+        tool("create_incident", backend.create_incident, IncidentInput, IncidentOutput,
+             "Open an incident in the incident management system. Requires human approval. "
+             "Only use when there is evidence of a real service problem.", side_effect=True),
     ]
     if kb is not None:
-        from agent_harness.knowledge_base import SearchInput, SearchOutput
-
-        tools.append(
-            StructuredTool.from_function(
-                guarded(lambda query: kb.search(query), SearchOutput, timeout),
-                name="search_knowledge_base",
-                description="Search internal runbooks and documentation. Returns up to 3 relevant passages.",
-                args_schema=SearchInput,
-                handle_tool_error=True,
-            )
-        )
+        tools.append(tool("search_knowledge_base", kb.search, SearchInput, SearchOutput,
+                          "Search internal runbooks and documentation. Returns up to 3 relevant passages."))
     return tools
