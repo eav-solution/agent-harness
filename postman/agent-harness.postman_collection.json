@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Ops Agent Harness",
-    "description": "HTTP API of the Ops Agent Harness (see docs/REPORT.md).\n\nStart the API with `uvicorn --factory agent_harness.api:create_app` or `docker compose up`, then run the folders in order. `runId` is saved by each folder's first request.\n\nRuns are LLM-driven, so tests assert the run status and tool history, never the answer text.",
+    "description": "HTTP API of the Ops Agent Harness (see README.md).\n\nStart the API with `uvicorn --factory agent_harness.api:create_app` or `docker compose up`, then run the folders in order. `runId` is saved by each folder's first request.\n\nRuns are LLM-driven, so tests assert the run status and tool history, never the answer text.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [

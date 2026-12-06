@@ -5,13 +5,13 @@ An agent harness for an operations assistant. It runs an LLM ↔ tool loop on La
 | Submission | Link |
 |---|---|
 | Code | https://github.com/eav-solution/agent-harness |
-| Documentation | [`docs/REPORT.md`](https://github.com/eav-solution/agent-harness/blob/main/docs/REPORT.md) |
-| Postman collection | [`docs/postman/agent-harness.postman_collection.json`](https://github.com/eav-solution/agent-harness/blob/main/docs/postman/agent-harness.postman_collection.json) |
+| Documentation (slides) | [`agent-harness-report.pptx`](https://github.com/eav-solution/agent-harness/blob/main/agent-harness-report.pptx) |
+| Postman collection | [`postman/agent-harness.postman_collection.json`](https://github.com/eav-solution/agent-harness/blob/main/postman/agent-harness.postman_collection.json) |
 | Mock dataset (HuggingFace) | https://huggingface.co/datasets/eav-solution/agent-harness-runbooks |
 
 ## Setup
 
-**Docker Compose** (API + Qdrant, API on `localhost:8000`):
+**Docker Compose** (API + Qdrant, API on `localhost:8000`, reachable from this machine only):
 
 ```bash
 cp .env.example .env          # then set OPENAI_API_KEY
@@ -24,7 +24,7 @@ CLI inside the container (the approval prompt is interactive):
 docker compose run --rm agent-harness python -m agent_harness.cli "Check payment-api and open an incident if it is degraded"
 ```
 
-Test commands and the Postman collection: [`docs/REPORT.md`](docs/REPORT.md).
+Postman collection: see [Test](#test).
 
 **Local** (for development and `pytest`):
 
@@ -74,20 +74,26 @@ pytest
 
 The tests use a scripted fake LLM and in-memory Qdrant, so they need no API key, Docker or network. `tests/test_live.py` calls the real LLM and is skipped unless `OPENAI_API_KEY` is set.
 
+Postman (16 requests in 4 folders: approve, reject, tool failures, 4xx; run the folders in order, `runId` is saved automatically):
+
+```bash
+npx newman run postman/agent-harness.postman_collection.json --timeout-request 120000
+```
+
 ## Code tour (for reviewers)
 
-About 770 lines in `agent_harness/`. Read these, in this order:
+About 800 lines in `agent_harness/`. Read these, in this order:
 
 | Requirement | Code | Test |
 |---|---|---|
-| Agent loop + safety middleware, in order | [`build_agent`](agent_harness/harness.py#L91) | `tests/test_harness.py` |
-| State, history, final status | [`Harness.start / resume`](agent_harness/harness.py#L133), [`_result`](agent_harness/harness.py#L181) | `test_success_*`, `test_resume_errors` |
+| Agent loop + safety middleware, in order | [`build_agent`](agent_harness/harness.py#L94) | `tests/test_harness.py` |
+| State, history, final status | [`Harness.start / resume`](agent_harness/harness.py#L137), [`_result`](agent_harness/harness.py#L187) | `test_success_*`, `test_resume_errors` |
 | Tool input / output validation | [schemas](agent_harness/tools.py#L29), [`guarded`](agent_harness/tools.py#L111) | `tests/test_tools.py` |
 | Tool errors, timeouts, retries | [`guarded`](agent_harness/tools.py#L111) + `ToolRetryMiddleware` in `build_agent` | `test_transient_*`, `test_timeout_*`, `test_permanent_*` |
-| Malformed LLM replies | [`MalformedResponseGuard`](agent_harness/middleware.py#L67) | `test_malformed_*` |
-| Step / time limits | `ModelCallLimitMiddleware`, [`TimeLimitMiddleware`](agent_harness/middleware.py#L57) | `test_step_limit`, `test_time_limit` |
-| Approval before `create_incident` | HITL in `build_agent`, [`needs_approval`](agent_harness/middleware.py#L44), [`IncidentGuardMiddleware`](agent_harness/middleware.py#L97) | `test_incident_*`, `test_approve_*`, `test_reject_*` |
-| Logs / traces | [`TraceMiddleware`](agent_harness/middleware.py#L115), [`Tracer`](agent_harness/tracing.py) | `test_success_*` |
+| Malformed LLM replies | [`MalformedResponseGuard`](agent_harness/middleware.py#L83) | `test_malformed_*` |
+| Step / time limits | `ModelCallLimitMiddleware`, [`TimeLimitMiddleware`](agent_harness/middleware.py#L64) | `test_step_limit`, `test_time_limit` |
+| Approval before `create_incident` | HITL in `build_agent`, [`needs_approval`](agent_harness/middleware.py#L44), [`IncidentGuardMiddleware`](agent_harness/middleware.py#L113) | `test_incident_*`, `test_approve_*`, `test_reject_*` |
+| Logs / traces | [`TraceMiddleware`](agent_harness/middleware.py#L131), [`Tracer`](agent_harness/tracing.py) | `test_success_*` |
 | Objective via API / CLI | [`api.py`](agent_harness/api.py), [`cli.py`](agent_harness/cli.py) | `tests/test_api.py`, `tests/test_cli.py` |
 
 ## Knowledge base
